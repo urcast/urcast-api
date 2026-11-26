@@ -15,7 +15,8 @@ import models
 from database import Base, engine, get_db
 from auth import create_access_token, get_current_user, hash_password, require_self, verify_password
 from mqtt_listener import start_mqtt_listener, stop_mqtt_listener
-from schemas import AlertCreate, AlertResponse, AlertUpdate, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlySummaryResponse,NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
+from schemas import AlertCreate, AlertResponse, AlertUpdate, ConditionsResponse, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlySummaryResponse,NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
+from weather_conditions import fetch_external_weather, resolve_conditions
 
 Base.metadata.create_all(bind=engine)
 
@@ -368,6 +369,22 @@ def delete_reading(reading_id: int, db: Annotated[Session, Depends(get_db)]):
         raise HTTPException(status_code=404, detail="Weather reading not found")
     db.delete(reading)
     db.commit()
+
+@app.get("/api/node/{node_id}/conditions", response_model=ConditionsResponse)
+def get_node_conditions(node_id: int, db: Annotated[Session, Depends(get_db)]):
+    node = db.scalars(select(models.Node).where(models.Node.node_id == node_id)).first()
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    reading = db.scalars(
+        select(models.WeatherReading)
+        .where(models.WeatherReading.node_id == node_id)
+        .order_by(models.WeatherReading.recorded_at.desc(), models.WeatherReading.reading_id.desc())
+    ).first()
+    external = None
+    if node.latitude is not None and node.longitude is not None:
+        external = fetch_external_weather(float(node.latitude), float(node.longitude))
+    return resolve_conditions(node, reading, external)
+
 
 @app.get("/api/nodes/{node_id}/summaries/hourly", response_model=list[HourlySummaryResponse])
 def get_hourly_summaries(node_id: int, db: Annotated[Session, Depends(get_db)]):

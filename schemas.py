@@ -93,6 +93,44 @@ class ReadingResponse(ReadingBase):
     recorded_at: datetime
 
 
+# ---------- Resolved Weather Conditions ----------
+
+class ResolvedValue(BaseModel):
+    value: Decimal | None
+    source: Literal["node", "api", "missing"]
+    agrees: bool | None
+
+
+class ResolvedMeasurements(BaseModel):
+    temperature: ResolvedValue
+    humidity: ResolvedValue
+    pressure: ResolvedValue
+    light_level: ResolvedValue
+
+
+class ExternalWeather(BaseModel):
+    temperature: Decimal | None
+    humidity: Decimal | None
+    pressure: Decimal | None
+    cloud_cover: Decimal | None
+    precipitation: Decimal | None
+    weather_code: int | None
+    is_day: bool | None
+    wind_speed: Decimal | None
+    observed_at: datetime | None
+
+
+class ConditionsResponse(BaseModel):
+    node_id: int
+    condition: str
+    condition_source: Literal["node", "api", "combined", "unknown"]
+    is_day: bool | None
+    resolved: ResolvedMeasurements
+    node_reading: ReadingResponse | None
+    external: ExternalWeather | None
+    notes: list[str]
+
+
 # ---------- Hourly Summary ----------
 
 class HourlySummaryResponse(BaseModel):
