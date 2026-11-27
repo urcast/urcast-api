@@ -131,6 +131,13 @@ class ConditionsResponse(BaseModel):
     notes: list[str]
 
 
+class NodeConditionsResponse(BaseModel):
+    node_id: int
+    history_hours: int
+    count: int
+    readings: list[ConditionsResponse]
+
+
 # ---------- Hourly Summary ----------
 
 class HourlySummaryResponse(BaseModel):
