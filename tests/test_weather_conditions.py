@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 os.environ["DATABASE_URL"] = "sqlite://"
@@ -11,8 +12,9 @@ from sqlalchemy.pool import StaticPool
 
 import models
 import main
+import weather_conditions
 from database import Base
-from weather_conditions import resolve_conditions
+from weather_conditions import build_conditions, resolve_conditions, sample_at
 
 
 engine = create_engine(
@@ -67,9 +69,27 @@ def make_node():
     return models.Node(node_id=1, user_id=1, node_name="Pi 5")
 
 
+def make_sample(observed_at, **overrides):
+    values = {
+        "observed_at": observed_at,
+        "temperature": 21.6,
+        "humidity": 49.0,
+        "pressure": 1013.5,
+        "cloud_cover": 95,
+        "precipitation": 0.0,
+        "weather_code": 3,
+        "is_day": False,
+        "wind_speed": 4.2,
+    }
+    values.update(overrides)
+    return values
+
+
+# ---------- reconciliation ----------
+
 def test_node_reading_is_primary_source():
     reading = make_reading(temperature=Decimal("21.5"))
-    external = {"temperature": 22.0, "humidity": 50.0, "pressure": 1015.0}
+    external = make_sample(datetime(2026, 12, 2, 3, 0), temperature=22.0, humidity=50.0, pressure=1015.0)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["resolved"]["temperature"]["value"] == Decimal("21.5")
@@ -79,7 +99,7 @@ def test_node_reading_is_primary_source():
 
 def test_api_fills_missing_node_values():
     reading = make_reading(humidity=None)
-    external = {"temperature": 21.5, "humidity": 48.0, "pressure": 1013.2}
+    external = make_sample(datetime(2026, 12, 2, 3, 0), humidity=48.0)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["resolved"]["humidity"]["value"] == 48.0
@@ -89,7 +109,7 @@ def test_api_fills_missing_node_values():
 
 def test_disagreement_with_api_is_flagged():
     reading = make_reading(temperature=Decimal("5.0"))
-    external = {"temperature": 20.0}
+    external = make_sample(datetime(2026, 12, 2, 3, 0), temperature=20.0)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["resolved"]["temperature"]["agrees"] is False
@@ -98,7 +118,7 @@ def test_disagreement_with_api_is_flagged():
 
 def test_precipitation_taken_from_api():
     reading = make_reading()
-    external = {"weather_code": 61, "cloud_cover": 100, "temperature": 21.5}
+    external = make_sample(datetime(2026, 12, 2, 3, 0), weather_code=61, cloud_cover=100)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["condition"] == "rain"
@@ -107,7 +127,7 @@ def test_precipitation_taken_from_api():
 
 def test_cloud_condition_uses_node_light_over_api():
     reading = make_reading(light_level=Decimal("400"))
-    external = {"is_day": True, "cloud_cover": 0, "weather_code": 0}
+    external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, cloud_cover=0, weather_code=0)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["condition"] == "overcast"
@@ -121,22 +141,85 @@ def test_without_api_uses_node_only():
 
     assert result["external"] is None
     assert result["resolved"]["temperature"]["source"] == "node"
-    assert any("API unavailable" in note for note in result["notes"])
+    assert any("no external weather sample" in note for note in result["notes"])
 
 
-def test_conditions_endpoint_merges_api(client, monkeypatch):
-    fake = {
-        "temperature": 21.6,
-        "humidity": 49.0,
-        "pressure": 1013.5,
-        "cloud_cover": 95,
-        "precipitation": 0.0,
-        "weather_code": 3,
-        "is_day": False,
-        "wind_speed": 4.2,
-        "observed_at": "2026-12-02T03:00",
-    }
-    monkeypatch.setattr(main, "fetch_external_weather", lambda lat, lon: fake)
+# ---------- time matching ----------
+
+def test_sample_at_picks_nearest_hour():
+    series = [make_sample(datetime(2026, 12, 2, 3, 0))]
+    assert sample_at(series, datetime(2026, 12, 2, 3, 20)) is series[0]
+    assert sample_at(series, datetime(2026, 12, 2, 9, 0)) is None
+    assert sample_at([], datetime(2026, 12, 2, 3, 0)) is None
+
+
+def test_build_conditions_matches_each_reading_to_its_hour(monkeypatch):
+    node = models.Node(node_id=1, user_id=1, node_name="Pi 5", latitude=53.35, longitude=-6.26)
+    base = datetime(2026, 12, 2, 3, 0)
+    rainy = models.WeatherReading(
+        node_id=1, temperature=Decimal("5.0"), humidity=Decimal("90.0"),
+        pressure=Decimal("1010.0"), light_level=Decimal("100.0"), recorded_at=base,
+    )
+    clear = models.WeatherReading(
+        node_id=1, temperature=Decimal("20.0"), humidity=Decimal("40.0"),
+        pressure=Decimal("1015.0"), light_level=Decimal("50000.0"), recorded_at=base + timedelta(hours=1),
+    )
+    series = [
+        make_sample(base, weather_code=61, precipitation=0.5, cloud_cover=100),
+        make_sample(base + timedelta(hours=1), weather_code=0, cloud_cover=5, is_day=True, temperature=20.1),
+    ]
+    monkeypatch.setattr(weather_conditions, "fetch_weather_series", lambda lat, lon, past_days: series)
+
+    result = build_conditions(node, [clear, rainy], 24)
+
+    assert result["count"] == 2
+    assert result["readings"][0]["condition"] == "clear"
+    assert result["readings"][0]["external"]["observed_at"] == base + timedelta(hours=1)
+    assert result["readings"][1]["condition"] == "rain"
+    assert result["readings"][1]["external"]["observed_at"] == base
+
+
+def test_fetch_weather_series_parses_hourly(monkeypatch):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "hourly": {
+                    "time": ["2026-12-02T03:00", "2026-12-02T04:00"],
+                    "temperature_2m": [5.0, 5.5],
+                    "relative_humidity_2m": [90, 88],
+                    "surface_pressure": [1010.0, 1010.5],
+                    "cloud_cover": [100, 90],
+                    "precipitation": [0.5, 0.0],
+                    "weather_code": [61, 3],
+                    "is_day": [0, 0],
+                    "wind_speed_10m": [3.0, 3.5],
+                }
+            }
+
+    monkeypatch.setattr(weather_conditions.httpx, "get", lambda *a, **k: FakeResponse())
+    weather_conditions._series_cache.clear()
+
+    series = weather_conditions.fetch_weather_series(53.35, -6.26, 1)
+
+    assert len(series) == 2
+    assert series[0]["observed_at"] == datetime(2026, 12, 2, 3, 0)
+    assert series[0]["temperature"] == 5.0
+    assert series[0]["is_day"] is False
+    assert series[1]["weather_code"] == 3
+
+
+# ---------- endpoint ----------
+
+def test_conditions_endpoint_returns_history(client, monkeypatch):
+    monkeypatch.setattr(
+        weather_conditions, "fetch_weather_series",
+        lambda lat, lon, past_days: [
+            make_sample(datetime.now().replace(minute=0, second=0, microsecond=0), weather_code=3, cloud_cover=95)
+        ],
+    )
 
     token = register_and_login(client)
     node_id = client.post(
@@ -153,15 +236,23 @@ def test_conditions_endpoint_merges_api(client, monkeypatch):
     response = client.get(f"/api/node/{node_id}/conditions")
     assert response.status_code == 200
     body = response.json()
-    assert body["condition"] == "overcast"
-    assert body["resolved"]["temperature"]["source"] == "node"
-    assert body["resolved"]["temperature"]["agrees"] is True
-    assert body["external"]["weather_code"] == 3
-    assert float(body["node_reading"]["temperature"]) == 21.5
+    assert body["node_id"] == node_id
+    assert body["history_hours"] == 24
+    assert body["count"] == 1
+    item = body["readings"][0]
+    assert item["condition"] == "overcast"
+    assert item["condition_source"] == "api"
+    assert item["resolved"]["temperature"]["source"] == "node"
+    assert item["resolved"]["temperature"]["agrees"] is True
+    assert item["external"]["weather_code"] == 3
+    assert float(item["node_reading"]["temperature"]) == 21.5
 
 
-def test_conditions_endpoint_without_api(client, monkeypatch):
-    monkeypatch.setattr(main, "fetch_external_weather", lambda lat, lon: None)
+def test_conditions_endpoint_without_coordinates(client, monkeypatch):
+    def fail(lat, lon, past_days):
+        raise AssertionError("the API must not be called when the node has no coordinates")
+
+    monkeypatch.setattr(weather_conditions, "fetch_weather_series", fail)
 
     token = register_and_login(client)
     node_id = client.post(
@@ -176,8 +267,9 @@ def test_conditions_endpoint_without_api(client, monkeypatch):
     )
 
     body = client.get(f"/api/node/{node_id}/conditions").json()
-    assert body["external"] is None
-    assert body["resolved"]["temperature"]["source"] == "node"
+    assert body["count"] == 1
+    assert body["readings"][0]["external"] is None
+    assert body["readings"][0]["resolved"]["temperature"]["source"] == "node"
 
 
 def test_conditions_endpoint_node_not_found(client):
