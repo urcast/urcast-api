@@ -495,16 +495,19 @@ curl http://<api-host>:8000/api/readings
 ## Resolved Weather Conditions
 
 A raw reading only gives numbers. `GET /api/node/{node_id}/conditions` is the
-client's main call: it returns the node's recent readings, each one reconciled with
-the weather API into an actual condition (for example `clear`, `overcast`, `rain`,
-`fog`, `snow`).
+client's main call: it returns the node's recent readings, each one turned into an
+actual condition (for example `clear`, `overcast`, `rain`, `fog`, `snow`) and
+cross-checked against the weather API.
 
-The node is the primary source. Every value it reports is used as-is; the external
-[Open-Meteo](https://open-meteo.com/) API is only used to verify the node and to fill
-in what a node cannot measure (precipitation, cloud cover, day/night). Each reading
-is matched to the API sample for the same hour, so it is compared against the weather
-that was actually happening at its timestamp. If the API is unreachable the node-only
-result is still returned, so the endpoint never fails because of a third party.
+The node is the primary source. A condition is derived from the node alone
+(`node_condition`) and the API is asked what it thinks is happening
+(`api_condition`): the two are compared and the endpoint flags a `conditions_match`
+when they disagree, so the client can warn the user that the sensor and the forecast
+do not line up for that spot. The API is also used to fill in what a node cannot
+measure (precipitation, cloud cover, day/night). Each reading is matched to the API
+sample for the same hour, so it is compared against the weather that was actually
+happening at its timestamp. If the API is unreachable the node-only result is still
+returned, so the endpoint never fails because of a third party.
 
 Optional query parameters: `hours` (default `WEATHER_HISTORY_HOURS`, max 168) sets the
 window, and `limit` (default `WEATHER_HISTORY_LIMIT`, max 2000) caps how many readings
@@ -523,7 +526,11 @@ curl "http://localhost:8000/api/node/1/conditions?hours=24"
     {
       "node_id": 1,
       "condition": "overcast",
-      "condition_source": "api",
+      "condition_source": "node",
+      "node_condition": "overcast",
+      "api_condition": "overcast",
+      "conditions_match": true,
+      "data_matches": true,
       "is_day": false,
       "resolved": {
         "temperature": {"value": "21.50", "source": "node", "agrees": true},
@@ -543,22 +550,34 @@ curl "http://localhost:8000/api/node/1/conditions?hours=24"
 }
 ```
 
-How the values are reconciled, per reading:
+How each reading is resolved:
 
-* `source` is `node` when the node reported the value, `api` when the node value was
-  missing and the API filled it in, and `missing` when neither has it.
-* `agrees` compares a node value against the API sample for the same hour within a
-  tolerance (3 °C, 15 % humidity, 5 hPa pressure). `null` means there is no API value
-  to compare against.
-* `condition_source` says whether the condition came from the node light level, the
-  API (precipitation, which a node cannot sense), or is `unknown`.
+* `node_condition` is the condition from the node alone, or `null` when it cannot
+  tell. Light levels give `clear` / `partly_cloudy` / `overcast`; a near-zero reading
+  is treated as unknown (night or a dead sensor) rather than as overcast; near
+  saturated humidity gives `fog`. A node has no rain sensor, so it never reports
+  precipitation.
+* `api_condition` is the condition from the API sample (its WMO `weather_code`, or
+  `cloud_cover` if no code).
+* `condition` is the best guess: precipitation from the API (the node cannot sense
+  it), otherwise the node condition, otherwise the API condition.
+* `conditions_match` is `true`/`false` when both sides describe the sky, or `null`
+  when they are not comparable (either side unknown, or the API is reporting
+  precipitation). `clear` and `mainly_clear` count as the same.
+* `data_matches` is the single heads-up flag: `false` if any value or the condition
+  disagrees, `true` if everything comparable agrees, `null` if nothing is comparable.
+* `resolved.*.source` is `node` when the node reported the value, `api` when the node
+  value was missing and the API filled it in, and `missing` when neither has it.
+* `resolved.*.agrees` compares a node value against the API sample for the same hour
+  within a tolerance (3 °C, 15 % humidity, 5 hPa pressure). `null` means there is no
+  API value to compare against.
 * `external` is the API sample matched to the reading's `recorded_at`; it is `null`
   when there is no sample within 90 minutes.
 
-Because the Android client can also derive its own conditions, each item returns the
-raw `node_reading` and `external` blocks next to the suggested `condition`. A node
-without coordinates still works; it just skips the API and returns the node-only
-result. `/api/readings` still returns the raw readings unchanged.
+Each item also returns the raw `node_reading` and `external` blocks, so the Android
+client can build its own view or its own condition. A node without coordinates still
+works; it just skips the API and returns the node-only result. `/api/readings` still
+returns the raw readings unchanged.
 
 Configuration (all optional, defaults shown):
 
