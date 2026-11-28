@@ -123,16 +123,50 @@ def test_precipitation_taken_from_api():
 
     assert result["condition"] == "rain"
     assert result["condition_source"] == "api"
+    assert result["api_condition"] == "rain"
+    assert result["conditions_match"] is None
 
 
-def test_cloud_condition_uses_node_light_over_api():
-    reading = make_reading(light_level=Decimal("400"))
+def test_node_condition_prefers_node_light():
+    reading = make_reading(light_level=Decimal("800"))
     external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, cloud_cover=0, weather_code=0)
     result = resolve_conditions(make_node(), reading, external)
 
+    assert result["node_condition"] == "overcast"
+    assert result["api_condition"] == "clear"
     assert result["condition"] == "overcast"
     assert result["condition_source"] == "node"
-    assert any("API cloud cover suggests" in note for note in result["notes"])
+
+
+def test_condition_mismatch_is_flagged():
+    reading = make_reading(light_level=Decimal("30000"))
+    external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, weather_code=3, cloud_cover=100)
+    result = resolve_conditions(make_node(), reading, external)
+
+    assert result["node_condition"] == "clear"
+    assert result["api_condition"] == "overcast"
+    assert result["conditions_match"] is False
+    assert result["data_matches"] is False
+    assert any("node reads clear but the API reports overcast" in note for note in result["notes"])
+
+
+def test_data_matches_true_when_sources_agree():
+    reading = make_reading(light_level=Decimal("30000"), temperature=Decimal("21.5"))
+    external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, weather_code=0, cloud_cover=5, temperature=21.6)
+    result = resolve_conditions(make_node(), reading, external)
+
+    assert result["conditions_match"] is True
+    assert result["data_matches"] is True
+
+
+def test_night_condition_falls_back_to_api():
+    reading = make_reading(light_level=Decimal("0"))
+    external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=3, cloud_cover=100)
+    result = resolve_conditions(make_node(), reading, external)
+
+    assert result["node_condition"] is None
+    assert result["condition"] == "overcast"
+    assert result["conditions_match"] is None
 
 
 def test_without_api_uses_node_only():
@@ -241,7 +275,11 @@ def test_conditions_endpoint_returns_history(client, monkeypatch):
     assert body["count"] == 1
     item = body["readings"][0]
     assert item["condition"] == "overcast"
-    assert item["condition_source"] == "api"
+    assert item["condition_source"] == "node"
+    assert item["node_condition"] == "overcast"
+    assert item["api_condition"] == "overcast"
+    assert item["conditions_match"] is True
+    assert item["data_matches"] is True
     assert item["resolved"]["temperature"]["source"] == "node"
     assert item["resolved"]["temperature"]["agrees"] is True
     assert item["external"]["weather_code"] == 3
