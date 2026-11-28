@@ -90,6 +90,15 @@ PRECIPITATION_CONDITIONS = {
     "thunderstorm",
 }
 
+# conditions that describe the same kind of sky, used to compare node vs API
+CONDITION_GROUP = {
+    "clear": "clear",
+    "mainly_clear": "clear",
+    "partly_cloudy": "partly",
+    "overcast": "cloudy",
+    "fog": "fog",
+}
+
 _series_cache: dict[tuple[float, float, int], tuple[float, list[dict[str, Any]]]] = {}
 _cache_lock = threading.Lock()
 
@@ -181,16 +190,24 @@ def _resolved_value(node_value, api_value, tolerance: float) -> dict[str, Any]:
     return {"value": None, "source": "missing", "agrees": None}
 
 
-def _cloud_from_light(is_day: bool | None, light_level) -> str | None:
-    if is_day is not True or light_level is None:
+def _node_condition(humidity, light_level) -> str | None:
+    """Derive a condition from the node alone, or None when it cannot tell.
+
+    Light is only meaningful in daylight, so a near-zero reading is treated as
+    "unknown" (night or a failed sensor) rather than as overcast. The node can
+    also spot fog through near-saturated humidity.
+    """
+    if humidity is not None and float(humidity) >= 96:
+        return "fog"
+    if light_level is None:
         return None
     lux = float(light_level)
-    if lux <= 500:
-        return "overcast"
-    if lux <= 5000:
-        return "partly_cloudy"
     if lux >= 20000:
         return "clear"
+    if lux >= 5000:
+        return "partly_cloudy"
+    if lux >= 300:
+        return "overcast"
     return None
 
 
@@ -207,16 +224,27 @@ def _cloud_from_api(cloud_cover) -> str | None:
     return "overcast"
 
 
-def _resolve_cloud(node_condition, api_condition, notes: list[str]) -> tuple[str, str]:
-    if node_condition is not None:
-        if api_condition is not None and api_condition != node_condition:
-            notes.append(
-                f"node light suggests {node_condition}, API cloud cover suggests {api_condition}"
-            )
-        return node_condition, "node"
-    if api_condition is not None:
-        return api_condition, "api"
-    return "unknown", "unknown"
+def _api_condition(weather_code, cloud_cover) -> str | None:
+    if weather_code is not None:
+        return WMO_CONDITIONS.get(weather_code)
+    return _cloud_from_api(cloud_cover)
+
+
+def _conditions_match(node_condition, api_condition) -> bool | None:
+    """True/False when both sides describe the sky, None when not comparable.
+
+    Precipitation is not comparable because a node has no rain sensor, so the
+    API reporting rain does not contradict a node sky reading.
+    """
+    if node_condition is None or api_condition is None:
+        return None
+    if api_condition in PRECIPITATION_CONDITIONS:
+        return None
+    node_group = CONDITION_GROUP.get(node_condition)
+    api_group = CONDITION_GROUP.get(api_condition)
+    if node_group is None or api_group is None:
+        return None
+    return node_group == api_group
 
 
 def resolve_conditions(
@@ -247,29 +275,45 @@ def resolve_conditions(
 
     weather_code = api.get("weather_code")
     is_day = api.get("is_day")
-    code_condition = WMO_CONDITIONS.get(weather_code) if weather_code is not None else None
+    node_condition = _node_condition(node_humidity, node_light)
+    api_condition = _api_condition(weather_code, api.get("cloud_cover"))
 
-    if code_condition in PRECIPITATION_CONDITIONS:
-        condition, condition_source = code_condition, "api"
+    if api_condition in PRECIPITATION_CONDITIONS:
+        condition, condition_source = api_condition, "api"
         notes.append("node has no precipitation sensor, condition taken from the weather API")
-    elif code_condition == "fog" or (
-        node_humidity is not None and float(node_humidity) >= 96
-    ):
-        condition = "fog"
-        condition_source = "node" if node_humidity is not None and float(node_humidity) >= 96 else "api"
+    elif node_condition is not None:
+        condition, condition_source = node_condition, "node"
+    elif api_condition is not None:
+        condition, condition_source = api_condition, "api"
     else:
-        node_cloud = _cloud_from_light(is_day, node_light)
-        api_cloud = _cloud_from_api(api.get("cloud_cover"))
-        condition, condition_source = _resolve_cloud(node_cloud, api_cloud, notes)
+        condition, condition_source = "unknown", "unknown"
+
+    conditions_match = _conditions_match(node_condition, api_condition)
+    if conditions_match is False:
+        notes.append(f"node reads {node_condition} but the API reports {api_condition}")
 
     for name, value in resolved.items():
         if value["agrees"] is False:
             notes.append(f"node {name} disagrees with the weather API")
 
+    signals = [value["agrees"] for value in resolved.values() if value["agrees"] is not None]
+    if conditions_match is not None:
+        signals.append(conditions_match)
+    if any(signal is False for signal in signals):
+        data_matches: bool | None = False
+    elif signals:
+        data_matches = True
+    else:
+        data_matches = None
+
     return {
         "node_id": node.node_id,
         "condition": condition,
         "condition_source": condition_source,
+        "node_condition": node_condition,
+        "api_condition": api_condition,
+        "conditions_match": conditions_match,
+        "data_matches": data_matches,
         "is_day": is_day,
         "resolved": resolved,
         "node_reading": reading,

@@ -124,6 +124,10 @@ class ConditionsResponse(BaseModel):
     node_id: int
     condition: str
     condition_source: Literal["node", "api", "combined", "unknown"]
+    node_condition: str | None
+    api_condition: str | None
+    conditions_match: bool | None
+    data_matches: bool | None
     is_day: bool | None
     resolved: ResolvedMeasurements
     node_reading: ReadingResponse | None
