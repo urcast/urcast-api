@@ -30,6 +30,8 @@ WEATHER_HISTORY_LIMIT = int(os.getenv("WEATHER_HISTORY_LIMIT", "500"))
 # how far a reading may sit from an API hourly sample before it has no match
 MATCH_WINDOW_MINUTES = 90
 
+MEASUREMENTS = ("temperature", "humidity", "pressure")
+
 HOURLY_FIELDS = (
     "temperature_2m",
     "relative_humidity_2m",
@@ -179,17 +181,6 @@ def sample_at(series: list[dict[str, Any]], when: datetime) -> dict[str, Any] | 
     return closest
 
 
-def _resolved_value(node_value, api_value, tolerance: float) -> dict[str, Any]:
-    if node_value is not None:
-        agrees = None
-        if api_value is not None:
-            agrees = abs(float(node_value) - float(api_value)) <= tolerance
-        return {"value": node_value, "source": "node", "agrees": agrees}
-    if api_value is not None:
-        return {"value": api_value, "source": "api", "agrees": None}
-    return {"value": None, "source": "missing", "agrees": None}
-
-
 def _node_condition(humidity, light_level) -> str | None:
     """Derive a condition from the node alone, or None when it cannot tell.
 
@@ -259,28 +250,11 @@ def resolve_conditions(
     node_pressure = reading.pressure if reading else None
     node_light = reading.light_level if reading else None
 
-    resolved = {
-        "temperature": _resolved_value(node_temperature, api.get("temperature"), TOLERANCE["temperature"]),
-        "humidity": _resolved_value(node_humidity, api.get("humidity"), TOLERANCE["humidity"]),
-        "pressure": _resolved_value(node_pressure, api.get("pressure"), TOLERANCE["pressure"]),
-        "light_level": _resolved_value(node_light, None, 0.0),
-    }
-
-    notes: list[str] = []
-
-    if reading is None:
-        notes.append("no node reading available, values fall back to the weather API")
-    if not external:
-        notes.append("no external weather sample for this timestamp, using node data only")
-
-    weather_code = api.get("weather_code")
-    is_day = api.get("is_day")
     node_condition = _node_condition(node_humidity, node_light)
-    api_condition = _api_condition(weather_code, api.get("cloud_cover"))
+    api_condition = _api_condition(api.get("weather_code"), api.get("cloud_cover"))
 
     if api_condition in PRECIPITATION_CONDITIONS:
         condition, condition_source = api_condition, "api"
-        notes.append("node has no precipitation sensor, condition taken from the weather API")
     elif node_condition is not None:
         condition, condition_source = node_condition, "node"
     elif api_condition is not None:
@@ -288,46 +262,71 @@ def resolve_conditions(
     else:
         condition, condition_source = "unknown", "unknown"
 
+    node_values = {
+        "temperature": node_temperature,
+        "humidity": node_humidity,
+        "pressure": node_pressure,
+        "light_level": node_light,
+    }
+    differences: list[str] = []
+    api_filled: list[str] = []
+    comparable = False
+    for name in MEASUREMENTS:
+        node_value = node_values[name]
+        api_value = api.get(name)
+        if node_value is None:
+            if api_value is not None:
+                api_filled.append(name)
+            continue
+        if api_value is None:
+            continue
+        comparable = True
+        if abs(float(node_value) - float(api_value)) > TOLERANCE[name]:
+            differences.append(name)
+
     conditions_match = _conditions_match(node_condition, api_condition)
+    if conditions_match is not None:
+        comparable = True
+    if differences or conditions_match is False:
+        matches: bool | None = False
+    elif comparable:
+        matches = True
+    else:
+        matches = None
+
+    notes: list[str] = []
+    if reading is None:
+        notes.append("no node reading available, values fall back to the weather API")
+    if not external:
+        notes.append("no external weather sample for this timestamp, using node data only")
+    if api_condition in PRECIPITATION_CONDITIONS:
+        notes.append("node has no precipitation sensor, condition taken from the weather API")
     if conditions_match is False:
         notes.append(f"node reads {node_condition} but the API reports {api_condition}")
-
-    for name, value in resolved.items():
-        if value["agrees"] is False:
-            notes.append(f"node {name} disagrees with the weather API")
-
-    signals = [value["agrees"] for value in resolved.values() if value["agrees"] is not None]
-    if conditions_match is not None:
-        signals.append(conditions_match)
-    if any(signal is False for signal in signals):
-        data_matches: bool | None = False
-    elif signals:
-        data_matches = True
-    else:
-        data_matches = None
+    if differences:
+        notes.append(f"node and API disagree on {', '.join(differences)}")
 
     return {
-        "node_id": node.node_id,
+        "reading_id": reading.reading_id if reading else None,
+        "recorded_at": reading.recorded_at if reading else None,
         "condition": condition,
         "condition_source": condition_source,
         "node_condition": node_condition,
         "api_condition": api_condition,
-        "conditions_match": conditions_match,
-        "data_matches": data_matches,
-        "is_day": is_day,
-        "resolved": resolved,
-        "node_reading": reading,
-        "external": {
+        "matches": matches,
+        "node": node_values,
+        "api": {
             "temperature": api.get("temperature"),
             "humidity": api.get("humidity"),
             "pressure": api.get("pressure"),
             "cloud_cover": api.get("cloud_cover"),
             "precipitation": api.get("precipitation"),
             "weather_code": api.get("weather_code"),
-            "is_day": is_day,
+            "is_day": api.get("is_day"),
             "wind_speed": api.get("wind_speed"),
-            "observed_at": api.get("observed_at"),
         } if external else None,
+        "differences": differences,
+        "api_filled": api_filled,
         "notes": notes,
     }
 

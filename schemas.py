@@ -95,17 +95,11 @@ class ReadingResponse(ReadingBase):
 
 # ---------- Resolved Weather Conditions ----------
 
-class ResolvedValue(BaseModel):
-    value: Decimal | None
-    source: Literal["node", "api", "missing"]
-    agrees: bool | None
-
-
-class ResolvedMeasurements(BaseModel):
-    temperature: ResolvedValue
-    humidity: ResolvedValue
-    pressure: ResolvedValue
-    light_level: ResolvedValue
+class NodeMeasurements(BaseModel):
+    temperature: Decimal | None
+    humidity: Decimal | None
+    pressure: Decimal | None
+    light_level: Decimal | None
 
 
 class ExternalWeather(BaseModel):
@@ -117,21 +111,20 @@ class ExternalWeather(BaseModel):
     weather_code: int | None
     is_day: bool | None
     wind_speed: Decimal | None
-    observed_at: datetime | None
 
 
 class ConditionsResponse(BaseModel):
-    node_id: int
+    reading_id: int | None
+    recorded_at: datetime | None
     condition: str
-    condition_source: Literal["node", "api", "combined", "unknown"]
+    condition_source: Literal["node", "api", "unknown"]
     node_condition: str | None
     api_condition: str | None
-    conditions_match: bool | None
-    data_matches: bool | None
-    is_day: bool | None
-    resolved: ResolvedMeasurements
-    node_reading: ReadingResponse | None
-    external: ExternalWeather | None
+    matches: bool | None
+    node: NodeMeasurements
+    api: ExternalWeather | None
+    differences: list[str]
+    api_filled: list[str]
     notes: list[str]
 
 
