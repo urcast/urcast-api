@@ -87,94 +87,83 @@ def make_sample(observed_at, **overrides):
 
 # ---------- reconciliation ----------
 
-def test_node_reading_is_primary_source():
-    reading = make_reading(temperature=Decimal("21.5"))
-    external = make_sample(datetime(2026, 12, 2, 3, 0), temperature=22.0, humidity=50.0, pressure=1015.0)
-    result = resolve_conditions(make_node(), reading, external)
+def test_node_values_are_primary():
+    result = resolve_conditions(make_node(), make_reading(), make_sample(datetime(2026, 12, 2, 3, 0)))
 
-    assert result["resolved"]["temperature"]["value"] == Decimal("21.5")
-    assert result["resolved"]["temperature"]["source"] == "node"
-    assert result["resolved"]["temperature"]["agrees"] is True
+    assert result["node"]["temperature"] == Decimal("21.5")
+    assert result["api"]["temperature"] == 21.6
+    assert result["differences"] == []
+    assert result["matches"] is True
 
 
 def test_api_fills_missing_node_values():
     reading = make_reading(humidity=None)
-    external = make_sample(datetime(2026, 12, 2, 3, 0), humidity=48.0)
-    result = resolve_conditions(make_node(), reading, external)
+    result = resolve_conditions(make_node(), reading, make_sample(datetime(2026, 12, 2, 3, 0)))
 
-    assert result["resolved"]["humidity"]["value"] == 48.0
-    assert result["resolved"]["humidity"]["source"] == "api"
-    assert result["resolved"]["humidity"]["agrees"] is None
+    assert result["node"]["humidity"] is None
+    assert result["api"]["humidity"] == 49.0
+    assert result["api_filled"] == ["humidity"]
 
 
-def test_disagreement_with_api_is_flagged():
+def test_difference_is_flagged():
     reading = make_reading(temperature=Decimal("5.0"))
-    external = make_sample(datetime(2026, 12, 2, 3, 0), temperature=20.0)
-    result = resolve_conditions(make_node(), reading, external)
+    result = resolve_conditions(make_node(), reading, make_sample(datetime(2026, 12, 2, 3, 0), temperature=20.0))
 
-    assert result["resolved"]["temperature"]["agrees"] is False
-    assert any("temperature disagrees" in note for note in result["notes"])
+    assert result["differences"] == ["temperature"]
+    assert result["matches"] is False
+    assert any("disagree on temperature" in note for note in result["notes"])
 
 
 def test_precipitation_taken_from_api():
-    reading = make_reading()
     external = make_sample(datetime(2026, 12, 2, 3, 0), weather_code=61, cloud_cover=100)
-    result = resolve_conditions(make_node(), reading, external)
+    result = resolve_conditions(make_node(), make_reading(), external)
 
+    assert result["node_condition"] == "overcast"
+    assert result["api_condition"] == "rain"
     assert result["condition"] == "rain"
     assert result["condition_source"] == "api"
-    assert result["api_condition"] == "rain"
-    assert result["conditions_match"] is None
 
 
-def test_node_condition_prefers_node_light():
+def test_node_condition_comes_from_light():
     reading = make_reading(light_level=Decimal("800"))
-    external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, cloud_cover=0, weather_code=0)
+    external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, weather_code=0, cloud_cover=0)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["node_condition"] == "overcast"
     assert result["api_condition"] == "clear"
     assert result["condition"] == "overcast"
     assert result["condition_source"] == "node"
+    assert result["matches"] is False
+    assert any("node reads overcast but the API reports clear" in note for note in result["notes"])
 
 
-def test_condition_mismatch_is_flagged():
+def test_condition_mismatch_sets_matches_false():
     reading = make_reading(light_level=Decimal("30000"))
     external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, weather_code=3, cloud_cover=100)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["node_condition"] == "clear"
     assert result["api_condition"] == "overcast"
-    assert result["conditions_match"] is False
-    assert result["data_matches"] is False
-    assert any("node reads clear but the API reports overcast" in note for note in result["notes"])
+    assert result["matches"] is False
 
 
-def test_data_matches_true_when_sources_agree():
-    reading = make_reading(light_level=Decimal("30000"), temperature=Decimal("21.5"))
-    external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, weather_code=0, cloud_cover=5, temperature=21.6)
-    result = resolve_conditions(make_node(), reading, external)
-
-    assert result["conditions_match"] is True
-    assert result["data_matches"] is True
-
-
-def test_night_condition_falls_back_to_api():
+def test_night_falls_back_to_api():
     reading = make_reading(light_level=Decimal("0"))
     external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=3, cloud_cover=100)
     result = resolve_conditions(make_node(), reading, external)
 
     assert result["node_condition"] is None
     assert result["condition"] == "overcast"
-    assert result["conditions_match"] is None
+    assert result["condition_source"] == "api"
+    assert result["matches"] is True
 
 
 def test_without_api_uses_node_only():
-    reading = make_reading()
-    result = resolve_conditions(make_node(), reading, None)
+    result = resolve_conditions(make_node(), make_reading(), None)
 
-    assert result["external"] is None
-    assert result["resolved"]["temperature"]["source"] == "node"
+    assert result["api"] is None
+    assert result["matches"] is None
+    assert result["node"]["temperature"] == Decimal("21.5")
     assert any("no external weather sample" in note for note in result["notes"])
 
 
@@ -200,17 +189,18 @@ def test_build_conditions_matches_each_reading_to_its_hour(monkeypatch):
     )
     series = [
         make_sample(base, weather_code=61, precipitation=0.5, cloud_cover=100),
-        make_sample(base + timedelta(hours=1), weather_code=0, cloud_cover=5, is_day=True, temperature=20.1),
+        make_sample(base + timedelta(hours=1), weather_code=0, cloud_cover=5, is_day=True),
     ]
     monkeypatch.setattr(weather_conditions, "fetch_weather_series", lambda lat, lon, past_days: series)
 
     result = build_conditions(node, [clear, rainy], 24)
 
     assert result["count"] == 2
+    assert result["readings"][0]["recorded_at"] == base + timedelta(hours=1)
     assert result["readings"][0]["condition"] == "clear"
-    assert result["readings"][0]["external"]["observed_at"] == base + timedelta(hours=1)
+    assert result["readings"][0]["api"]["weather_code"] == 0
+    assert result["readings"][1]["recorded_at"] == base
     assert result["readings"][1]["condition"] == "rain"
-    assert result["readings"][1]["external"]["observed_at"] == base
 
 
 def test_fetch_weather_series_parses_hourly(monkeypatch):
@@ -271,19 +261,17 @@ def test_conditions_endpoint_returns_history(client, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["node_id"] == node_id
-    assert body["history_hours"] == 24
     assert body["count"] == 1
     item = body["readings"][0]
     assert item["condition"] == "overcast"
     assert item["condition_source"] == "node"
     assert item["node_condition"] == "overcast"
     assert item["api_condition"] == "overcast"
-    assert item["conditions_match"] is True
-    assert item["data_matches"] is True
-    assert item["resolved"]["temperature"]["source"] == "node"
-    assert item["resolved"]["temperature"]["agrees"] is True
-    assert item["external"]["weather_code"] == 3
-    assert float(item["node_reading"]["temperature"]) == 21.5
+    assert item["matches"] is True
+    assert float(item["node"]["temperature"]) == 21.5
+    assert item["api"]["weather_code"] == 3
+    assert item["reading_id"] is not None
+    assert item["recorded_at"] is not None
 
 
 def test_conditions_endpoint_without_coordinates(client, monkeypatch):
@@ -306,8 +294,9 @@ def test_conditions_endpoint_without_coordinates(client, monkeypatch):
 
     body = client.get(f"/api/node/{node_id}/conditions").json()
     assert body["count"] == 1
-    assert body["readings"][0]["external"] is None
-    assert body["readings"][0]["resolved"]["temperature"]["source"] == "node"
+    assert body["readings"][0]["api"] is None
+    assert body["readings"][0]["matches"] is None
+    assert body["readings"][0]["node"]["temperature"] == "21.50"
 
 
 def test_conditions_endpoint_node_not_found(client):
