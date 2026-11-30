@@ -147,14 +147,33 @@ def test_condition_mismatch_sets_matches_false():
     assert result["matches"] is False
 
 
-def test_night_falls_back_to_api():
-    reading = make_reading(light_level=Decimal("0"))
-    external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=3, cloud_cover=100)
+def test_night_condition_uses_humidity():
+    reading = make_reading(light_level=Decimal("0"), humidity=Decimal("90.0"))
+    external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=3, cloud_cover=100, humidity=90.0)
     result = resolve_conditions(make_node(), reading, external)
 
-    assert result["node_condition"] is None
+    assert result["node_condition"] == "overcast"
     assert result["condition"] == "overcast"
-    assert result["condition_source"] == "api"
+    assert result["condition_source"] == "node"
+    assert result["matches"] is True
+
+
+def test_node_condition_clear_on_dry_night():
+    reading = make_reading(light_level=Decimal("0"), humidity=Decimal("60.0"))
+    external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=0, cloud_cover=0)
+    result = resolve_conditions(make_node(), reading, external)
+
+    assert result["node_condition"] == "clear"
+    assert result["matches"] is True
+
+
+def test_fog_detected_from_dew_point():
+    reading = make_reading(light_level=Decimal("0"), temperature=Decimal("10.0"), humidity=Decimal("95.0"))
+    external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=45, cloud_cover=100, temperature=10.0, humidity=95.0)
+    result = resolve_conditions(make_node(), reading, external)
+
+    assert result["node_condition"] == "fog"
+    assert result["api_condition"] == "fog"
     assert result["matches"] is True
 
 
