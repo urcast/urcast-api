@@ -181,24 +181,41 @@ def sample_at(series: list[dict[str, Any]], when: datetime) -> dict[str, Any] | 
     return closest
 
 
-def _node_condition(humidity, light_level) -> str | None:
-    """Derive a condition from the node alone, or None when it cannot tell.
+def _dew_point(temperature: float, humidity: float) -> float:
+    """Magnus formula dew point, used to spot fog/mist."""
+    humidity = max(humidity, 1.0)
+    alpha = (17.27 * temperature) / (237.7 + temperature) + math.log(humidity / 100)
+    return (237.7 * alpha) / (17.27 - alpha)
 
-    Light is only meaningful in daylight, so a near-zero reading is treated as
-    "unknown" (night or a failed sensor) rather than as overcast. The node can
-    also spot fog through near-saturated humidity.
+
+def _node_condition(temperature, humidity, pressure, light_level) -> str | None:
+    """Derive a condition from the node alone, day or night.
+
+    Fog is detected from a dew point within 1 C of the air temperature (or near
+    saturated humidity). In daylight the light level gives the cloud cover. At
+    night light carries no cloud information, so humidity (backed by low
+    pressure) is the best the node can do. Returns None only when the node has
+    no usable data at all.
     """
-    if humidity is not None and float(humidity) >= 96:
-        return "fog"
-    if light_level is None:
-        return None
-    lux = float(light_level)
-    if lux >= 20000:
-        return "clear"
-    if lux >= 5000:
-        return "partly_cloudy"
-    if lux >= 300:
+    if humidity is not None:
+        if temperature is not None and humidity >= 90:
+            if _dew_point(float(temperature), float(humidity)) >= float(temperature) - 1.0:
+                return "fog"
+        if float(humidity) >= 97:
+            return "fog"
+
+    if light_level is not None and float(light_level) > 100:
+        lux = float(light_level)
+        if lux >= 20000:
+            return "clear"
+        if lux >= 5000:
+            return "partly_cloudy"
         return "overcast"
+
+    if humidity is not None:
+        return "overcast" if float(humidity) >= 85 else "clear"
+    if pressure is not None:
+        return "overcast" if float(pressure) <= 1000 else "clear"
     return None
 
 
@@ -250,7 +267,7 @@ def resolve_conditions(
     node_pressure = reading.pressure if reading else None
     node_light = reading.light_level if reading else None
 
-    node_condition = _node_condition(node_humidity, node_light)
+    node_condition = _node_condition(node_temperature, node_humidity, node_pressure, node_light)
     api_condition = _api_condition(api.get("weather_code"), api.get("cloud_cover"))
 
     if api_condition in PRECIPITATION_CONDITIONS:
