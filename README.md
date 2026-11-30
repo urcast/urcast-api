@@ -550,11 +550,13 @@ How each reading is resolved:
 * `node` is the raw node reading and `api` is the API sample matched to
   `recorded_at` (`api` is `null` when the node has no coordinates, or there is no
   sample within 90 minutes).
-* `node_condition` is the condition from the node alone, or `null` when it cannot
-  tell. Light levels give `clear` / `partly_cloudy` / `overcast`; a near-zero reading
-  is treated as unknown (night or a dead sensor) rather than as overcast; near
-  saturated humidity gives `fog`. A node has no rain sensor, so it never reports
-  precipitation.
+* `node_condition` is the condition from the node alone. It is `fog` when the dew
+  point is within 1 °C of the air temperature (or humidity is near saturated). In
+  daylight the light level gives `clear` (>= 20000 lx), `partly_cloudy` (>= 5000 lx)
+  or `overcast`; at night, when light carries no cloud information, humidity decides
+  (`overcast` when >= 85 %, else `clear`, backed by low pressure). It is only `null`
+  when the node reports no usable data. A node has no rain sensor, so it never
+  reports precipitation.
 * `api_condition` is the condition from the API sample (its WMO `weather_code`, or
   `cloud_cover` if no code).
 * `condition` is the best guess: precipitation from the API (the node cannot sense
