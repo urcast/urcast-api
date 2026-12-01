@@ -495,9 +495,9 @@ curl http://<api-host>:8000/api/readings
 ## Resolved Weather Conditions
 
 A raw reading only gives numbers. `GET /api/node/{node_id}/conditions` is the
-client's main call: it returns the node's recent readings, each one turned into an
-actual condition (for example `clear`, `overcast`, `rain`, `fog`, `snow`) and
-cross-checked against the weather API.
+client's main call: it returns the node's recent readings, each one turned into a
+simple weather word the app can show (`sunny`, `cloudy`, `rainy`, `foggy`, `snowy`,
+`stormy`) and cross-checked against the weather API.
 
 The node is the primary source. A condition is derived from the node alone
 (`node_condition`) and the API is asked what it thinks is happening
@@ -526,10 +526,10 @@ curl "http://localhost:8000/api/node/1/conditions?hours=24"
     {
       "reading_id": 25,
       "recorded_at": "2026-12-02T03:00:00",
-      "condition": "overcast",
+      "condition": "cloudy",
       "condition_source": "node",
-      "node_condition": "overcast",
-      "api_condition": "overcast",
+      "node_condition": "cloudy",
+      "api_condition": "cloudy",
       "matches": true,
       "node": { "temperature": "3.53", "humidity": "91.92", "pressure": "1017.34", "light_level": "0.00" },
       "api": {
@@ -545,23 +545,27 @@ curl "http://localhost:8000/api/node/1/conditions?hours=24"
 }
 ```
 
+The condition words are: `sunny` (`clear` / `mainly clear`), `cloudy`
+(`partly cloudy` / `overcast`), `rainy` (`drizzle` / `rain`), `snowy`, `foggy`,
+`stormy` (thunderstorm). The internal categories are collapsed into these words so
+the client has one small set to render.
+
 How each reading is resolved:
 
 * `node` is the raw node reading and `api` is the API sample matched to
   `recorded_at` (`api` is `null` when the node has no coordinates, or there is no
   sample within 90 minutes).
-* `node_condition` is the condition from the node alone. It is `fog` when the dew
+* `node_condition` is the condition from the node alone. It is `foggy` when the dew
   point is within 1 °C of the air temperature (or humidity is near saturated). In
-  daylight the light level gives `clear` (>= 20000 lx), `partly_cloudy` (>= 5000 lx)
-  or `overcast`; at night, when light carries no cloud information, humidity decides
-  (`overcast` when >= 85 %, else `clear`, backed by low pressure). It is only `null`
-  when the node reports no usable data. A node has no rain sensor, so it never
-  reports precipitation.
+  daylight the light level gives `sunny` (>= 20000 lx) or `cloudy`; at night, when
+  light carries no cloud information, humidity decides (`cloudy` when >= 85 %, else
+  `sunny`, backed by low pressure). It is only `null` when the node reports no usable
+  data. A node has no rain sensor, so it never reports `rainy`.
 * `api_condition` is the condition from the API sample (its WMO `weather_code`, or
-  `cloud_cover` if no code).
-* `condition` is the best guess: precipitation from the API (the node cannot sense
-  it), otherwise the node condition, otherwise the API condition. `condition_source`
-  says which of the two it came from.
+  `cloud_cover` if no code), collapsed to the same words.
+* `condition` is the best guess: `rainy`/`snowy`/`stormy` from the API (the node
+  cannot sense precipitation), otherwise the node condition, otherwise the API
+  condition. `condition_source` says which of the two it came from.
 * `matches` is the heads-up flag: `false` if any value or the condition disagrees,
   `true` if everything comparable agrees, `null` if nothing is comparable.
   `clear` and `mainly_clear` count as the same; precipitation is not compared because
