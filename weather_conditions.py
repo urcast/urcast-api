@@ -94,11 +94,27 @@ PRECIPITATION_CONDITIONS = {
 
 # conditions that describe the same kind of sky, used to compare node vs API
 CONDITION_GROUP = {
-    "clear": "clear",
-    "mainly_clear": "clear",
-    "partly_cloudy": "partly",
+    "clear": "sunny",
+    "mainly_clear": "sunny",
+    "partly_cloudy": "cloudy",
     "overcast": "cloudy",
-    "fog": "fog",
+    "fog": "foggy",
+}
+
+# internal conditions are collapsed into the simple weather words the client shows
+DISPLAY_CONDITION = {
+    "clear": "sunny",
+    "mainly_clear": "sunny",
+    "partly_cloudy": "cloudy",
+    "overcast": "cloudy",
+    "fog": "foggy",
+    "drizzle": "rainy",
+    "freezing_drizzle": "rainy",
+    "rain": "rainy",
+    "heavy_rain": "rainy",
+    "freezing_rain": "rainy",
+    "snow": "snowy",
+    "thunderstorm": "stormy",
 }
 
 _series_cache: dict[tuple[float, float, int], tuple[float, list[dict[str, Any]]]] = {}
@@ -238,6 +254,12 @@ def _api_condition(weather_code, cloud_cover) -> str | None:
     return _cloud_from_api(cloud_cover)
 
 
+def _display(condition: str | None) -> str | None:
+    if condition is None:
+        return None
+    return DISPLAY_CONDITION.get(condition, condition)
+
+
 def _conditions_match(node_condition, api_condition) -> bool | None:
     """True/False when both sides describe the sky, None when not comparable.
 
@@ -319,17 +341,17 @@ def resolve_conditions(
     if api_condition in PRECIPITATION_CONDITIONS:
         notes.append("node has no precipitation sensor, condition taken from the weather API")
     if conditions_match is False:
-        notes.append(f"node reads {node_condition} but the API reports {api_condition}")
+        notes.append(f"node reads {_display(node_condition)} but the API reports {_display(api_condition)}")
     if differences:
         notes.append(f"node and API disagree on {', '.join(differences)}")
 
     return {
         "reading_id": reading.reading_id if reading else None,
         "recorded_at": reading.recorded_at if reading else None,
-        "condition": condition,
+        "condition": _display(condition),
         "condition_source": condition_source,
-        "node_condition": node_condition,
-        "api_condition": api_condition,
+        "node_condition": _display(node_condition),
+        "api_condition": _display(api_condition),
         "matches": matches,
         "node": node_values,
         "api": {
