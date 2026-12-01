@@ -118,9 +118,9 @@ def test_precipitation_taken_from_api():
     external = make_sample(datetime(2026, 12, 2, 3, 0), weather_code=61, cloud_cover=100)
     result = resolve_conditions(make_node(), make_reading(), external)
 
-    assert result["node_condition"] == "overcast"
-    assert result["api_condition"] == "rain"
-    assert result["condition"] == "rain"
+    assert result["node_condition"] == "cloudy"
+    assert result["api_condition"] == "rainy"
+    assert result["condition"] == "rainy"
     assert result["condition_source"] == "api"
 
 
@@ -129,12 +129,12 @@ def test_node_condition_comes_from_light():
     external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, weather_code=0, cloud_cover=0)
     result = resolve_conditions(make_node(), reading, external)
 
-    assert result["node_condition"] == "overcast"
-    assert result["api_condition"] == "clear"
-    assert result["condition"] == "overcast"
+    assert result["node_condition"] == "cloudy"
+    assert result["api_condition"] == "sunny"
+    assert result["condition"] == "cloudy"
     assert result["condition_source"] == "node"
     assert result["matches"] is False
-    assert any("node reads overcast but the API reports clear" in note for note in result["notes"])
+    assert any("node reads cloudy but the API reports sunny" in note for note in result["notes"])
 
 
 def test_condition_mismatch_sets_matches_false():
@@ -142,8 +142,8 @@ def test_condition_mismatch_sets_matches_false():
     external = make_sample(datetime(2026, 12, 2, 12, 0), is_day=True, weather_code=3, cloud_cover=100)
     result = resolve_conditions(make_node(), reading, external)
 
-    assert result["node_condition"] == "clear"
-    assert result["api_condition"] == "overcast"
+    assert result["node_condition"] == "sunny"
+    assert result["api_condition"] == "cloudy"
     assert result["matches"] is False
 
 
@@ -152,8 +152,8 @@ def test_night_condition_uses_humidity():
     external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=3, cloud_cover=100, humidity=90.0)
     result = resolve_conditions(make_node(), reading, external)
 
-    assert result["node_condition"] == "overcast"
-    assert result["condition"] == "overcast"
+    assert result["node_condition"] == "cloudy"
+    assert result["condition"] == "cloudy"
     assert result["condition_source"] == "node"
     assert result["matches"] is True
 
@@ -163,7 +163,7 @@ def test_node_condition_clear_on_dry_night():
     external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=0, cloud_cover=0)
     result = resolve_conditions(make_node(), reading, external)
 
-    assert result["node_condition"] == "clear"
+    assert result["node_condition"] == "sunny"
     assert result["matches"] is True
 
 
@@ -172,8 +172,8 @@ def test_fog_detected_from_dew_point():
     external = make_sample(datetime(2026, 12, 2, 3, 0), is_day=False, weather_code=45, cloud_cover=100, temperature=10.0, humidity=95.0)
     result = resolve_conditions(make_node(), reading, external)
 
-    assert result["node_condition"] == "fog"
-    assert result["api_condition"] == "fog"
+    assert result["node_condition"] == "foggy"
+    assert result["api_condition"] == "foggy"
     assert result["matches"] is True
 
 
@@ -216,10 +216,10 @@ def test_build_conditions_matches_each_reading_to_its_hour(monkeypatch):
 
     assert result["count"] == 2
     assert result["readings"][0]["recorded_at"] == base + timedelta(hours=1)
-    assert result["readings"][0]["condition"] == "clear"
+    assert result["readings"][0]["condition"] == "sunny"
     assert result["readings"][0]["api"]["weather_code"] == 0
     assert result["readings"][1]["recorded_at"] == base
-    assert result["readings"][1]["condition"] == "rain"
+    assert result["readings"][1]["condition"] == "rainy"
 
 
 def test_fetch_weather_series_parses_hourly(monkeypatch):
@@ -282,10 +282,10 @@ def test_conditions_endpoint_returns_history(client, monkeypatch):
     assert body["node_id"] == node_id
     assert body["count"] == 1
     item = body["readings"][0]
-    assert item["condition"] == "overcast"
+    assert item["condition"] == "cloudy"
     assert item["condition_source"] == "node"
-    assert item["node_condition"] == "overcast"
-    assert item["api_condition"] == "overcast"
+    assert item["node_condition"] == "cloudy"
+    assert item["api_condition"] == "cloudy"
     assert item["matches"] is True
     assert float(item["node"]["temperature"]) == 21.5
     assert item["api"]["weather_code"] == 3
