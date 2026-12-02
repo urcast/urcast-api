@@ -15,7 +15,7 @@ import models
 from database import Base, engine, get_db
 from auth import create_access_token, get_current_user, hash_password, require_self, verify_password
 from mqtt_listener import start_mqtt_listener, stop_mqtt_listener
-from schemas import AlertCreate, AlertResponse, AlertUpdate, DailyForecastResponse, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlyForecastResponse, HourlySummaryResponse,NodeConditionsResponse, NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
+from schemas import AlertCreate, AlertResponse, AlertUpdate, DailyForecastResponse, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlyForecastResponse, HourlySummaryResponse,NodeConditionsResponse, NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, PasswordChange, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
 from weather_conditions import WEATHER_FORECAST_DAYS, WEATHER_FORECAST_HOURS, WEATHER_HISTORY_HOURS, WEATHER_HISTORY_LIMIT, build_conditions, build_daily_forecast, build_hourly_forecast
 
 Base.metadata.create_all(bind=engine)
@@ -171,6 +171,15 @@ def login(credentials: UserLogin, db: Annotated[Session, Depends(get_db)]):
 @app.get("/api/auth/me", response_model=UserResponse)
 def get_me(current_user: Annotated[models.User, Depends(get_current_user)]):
     return current_user
+
+@app.post("/api/auth/password", status_code=status.HTTP_204_NO_CONTENT)
+def change_password(payload: PasswordChange, current_user: Annotated[models.User, Depends(get_current_user)], db: Annotated[Session, Depends(get_db)]):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="New password must be different from the current password")
+    current_user.password_hash = hash_password(payload.new_password)
+    db.commit()
 
 @app.exception_handler(StarletteHTTPException)
 def general_http_exception_handler(request: Request, exception: StarletteHTTPException):
