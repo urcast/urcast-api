@@ -135,6 +135,45 @@ class NodeConditionsResponse(BaseModel):
     readings: list[ConditionsResponse]
 
 
+# ---------- Forecast ----------
+
+class HourlyForecastItem(BaseModel):
+    time: datetime
+    condition: str | None
+    weather_code: int | None
+    temperature: Decimal | None
+    humidity: Decimal | None
+    pressure: Decimal | None
+    precipitation: Decimal | None
+    cloud_cover: Decimal | None
+    wind_speed: Decimal | None
+    is_day: bool | None
+
+
+class HourlyForecastResponse(BaseModel):
+    node_id: int
+    hours: int
+    count: int
+    items: list[HourlyForecastItem]
+
+
+class DailyForecastItem(BaseModel):
+    date: date
+    condition: str | None
+    weather_code: int | None
+    temperature_max: Decimal | None
+    temperature_min: Decimal | None
+    precipitation: Decimal | None
+    wind_speed: Decimal | None
+
+
+class DailyForecastResponse(BaseModel):
+    node_id: int
+    days: int
+    count: int
+    items: list[DailyForecastItem]
+
+
 # ---------- Hourly Summary ----------
 
 class HourlySummaryResponse(BaseModel):
