@@ -313,6 +313,7 @@ Weather data is public, so anyone can view nodes, readings and diagnostics witho
 | `GET /api/nodes`, `GET /api/node/{node_id}` | public, no token |
 | `GET /api/readings`, `GET /api/reading/{reading_id}` | public, no token |
 | `GET /api/node/{node_id}/conditions` | public, no token |
+| `GET /api/node/{node_id}/forecast/hourly`, `GET /api/node/{node_id}/forecast/daily` | public, no token |
 | `GET /api/diagnostics`, `GET /api/diagnostics/{diagnostic_id}` | public, no token |
 | `GET /api/users`, `GET /api/user/{user_id}` | public, no token |
 | `GET /api/favourites`, `GET /api/alerts` | any logged in user |
@@ -586,6 +587,77 @@ Configuration (all optional, defaults shown):
 | `WEATHER_API_CACHE_TTL` | How long an API response is cached per coordinate, in seconds. |
 | `WEATHER_HISTORY_HOURS` | Default history window for the conditions endpoint. |
 | `WEATHER_HISTORY_LIMIT` | Default maximum number of readings returned. |
+| `WEATHER_FORECAST_HOURS` | Default number of hours returned by the hourly forecast endpoint. |
+| `WEATHER_FORECAST_DAYS` | Default number of days returned by the daily forecast endpoint and how many days Open-Meteo is asked for. |
+
+---
+
+## Forecast Outlook
+
+The app also shows what is coming up. Two public endpoints return the Open-Meteo
+forecast for a node's coordinates, already collapsed to the same simple weather
+words the conditions endpoint uses (`sunny`, `cloudy`, `rainy`, `foggy`, `snowy`,
+`stormy`) so the client renders them the same way:
+
+```bash
+curl "http://localhost:8000/api/node/1/forecast/hourly"   # next 7 hours
+curl "http://localhost:8000/api/node/1/forecast/daily"    # next 7 days
+```
+
+The hourly endpoint returns the next hours (`hours` query parameter, default
+`WEATHER_FORECAST_HOURS`, max 48), each with a timestamp, a `condition`,
+temperature, humidity, pressure, precipitation, cloud cover, wind speed and an
+`is_day` flag:
+
+```json
+{
+  "node_id": 1,
+  "hours": 7,
+  "count": 7,
+  "items": [
+    {
+      "time": "2026-12-02T04:00:00",
+      "condition": "rainy",
+      "weather_code": 61,
+      "temperature": 5.0,
+      "humidity": 90.0,
+      "pressure": 1010.0,
+      "precipitation": 0.5,
+      "cloud_cover": 100.0,
+      "wind_speed": 3.0,
+      "is_day": false
+    }
+  ]
+}
+```
+
+The daily endpoint returns the next days (`days` query parameter, default
+`WEATHER_FORECAST_DAYS`, max 14), each with a date, a `condition` for the day, the
+min/max temperature, total precipitation and max wind speed:
+
+```json
+{
+  "node_id": 1,
+  "days": 7,
+  "count": 7,
+  "items": [
+    {
+      "date": "2026-12-02",
+      "condition": "rainy",
+      "weather_code": 61,
+      "temperature_max": 8.0,
+      "temperature_min": 2.0,
+      "precipitation": 4.0,
+      "wind_speed": 20.0
+    }
+  ]
+}
+```
+
+The forecast is third-party data only: a node has no way to predict the future, so
+there is nothing to reconcile it against. If the node has no coordinates, or the
+API is unreachable, the endpoint still returns `200` with an empty `items` list and
+`count` of `0`, so the client can show a graceful "forecast unavailable" state.
 
 ---
 

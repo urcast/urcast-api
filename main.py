@@ -15,8 +15,8 @@ import models
 from database import Base, engine, get_db
 from auth import create_access_token, get_current_user, hash_password, require_self, verify_password
 from mqtt_listener import start_mqtt_listener, stop_mqtt_listener
-from schemas import AlertCreate, AlertResponse, AlertUpdate, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlySummaryResponse,NodeConditionsResponse, NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
-from weather_conditions import WEATHER_HISTORY_HOURS, WEATHER_HISTORY_LIMIT, build_conditions
+from schemas import AlertCreate, AlertResponse, AlertUpdate, DailyForecastResponse, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlyForecastResponse, HourlySummaryResponse,NodeConditionsResponse, NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
+from weather_conditions import WEATHER_FORECAST_DAYS, WEATHER_FORECAST_HOURS, WEATHER_HISTORY_HOURS, WEATHER_HISTORY_LIMIT, build_conditions, build_daily_forecast, build_hourly_forecast
 
 Base.metadata.create_all(bind=engine)
 
@@ -389,6 +389,31 @@ def get_node_conditions(
         .limit(limit or WEATHER_HISTORY_LIMIT)
     ).all()
     return build_conditions(node, list(readings), history_hours)
+
+
+@app.get("/api/node/{node_id}/forecast/hourly", response_model=HourlyForecastResponse)
+def get_node_hourly_forecast(
+    node_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    hours: Annotated[int | None, Query(ge=1, le=48)] = None,
+):
+    node = db.scalars(select(models.Node).where(models.Node.node_id == node_id)).first()
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    return build_hourly_forecast(node, hours or WEATHER_FORECAST_HOURS, WEATHER_FORECAST_DAYS)
+
+
+@app.get("/api/node/{node_id}/forecast/daily", response_model=DailyForecastResponse)
+def get_node_daily_forecast(
+    node_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    days: Annotated[int | None, Query(ge=1, le=14)] = None,
+):
+    node = db.scalars(select(models.Node).where(models.Node.node_id == node_id)).first()
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    outlook_days = days or WEATHER_FORECAST_DAYS
+    return build_daily_forecast(node, outlook_days, max(WEATHER_FORECAST_DAYS, outlook_days))
 
 
 @app.get("/api/nodes/{node_id}/summaries/hourly", response_model=list[HourlySummaryResponse])

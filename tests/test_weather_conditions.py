@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 os.environ["DATABASE_URL"] = "sqlite://"
@@ -321,3 +321,184 @@ def test_conditions_endpoint_without_coordinates(client, monkeypatch):
 def test_conditions_endpoint_node_not_found(client):
     response = client.get("/api/node/999/conditions")
     assert response.status_code == 404
+
+
+# ---------- forecast ----------
+
+def test_fetch_forecast_parses_hourly_and_daily(monkeypatch):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "hourly": {
+                    "time": ["2026-12-02T03:00", "2026-12-02T04:00"],
+                    "temperature_2m": [5.0, 5.5],
+                    "relative_humidity_2m": [90, 88],
+                    "surface_pressure": [1010.0, 1010.5],
+                    "cloud_cover": [100, 90],
+                    "precipitation": [0.5, 0.0],
+                    "weather_code": [61, 3],
+                    "is_day": [0, 0],
+                    "wind_speed_10m": [3.0, 3.5],
+                },
+                "daily": {
+                    "time": ["2026-12-02", "2026-12-03"],
+                    "weather_code": [61, 0],
+                    "temperature_2m_max": [8.0, 9.0],
+                    "temperature_2m_min": [2.0, 3.0],
+                    "precipitation_sum": [4.0, 0.0],
+                    "wind_speed_10m_max": [20.0, 12.0],
+                },
+            }
+
+    monkeypatch.setattr(weather_conditions.httpx, "get", lambda *a, **k: FakeResponse())
+    weather_conditions._forecast_cache.clear()
+
+    data = weather_conditions.fetch_forecast(53.35, -6.26, 7)
+
+    assert len(data["hourly"]) == 2
+    assert data["hourly"][0]["observed_at"] == datetime(2026, 12, 2, 3, 0)
+    assert data["hourly"][0]["weather_code"] == 61
+    assert data["hourly"][1]["temperature"] == 5.5
+    assert len(data["daily"]) == 2
+    assert data["daily"][0]["date"].isoformat() == "2026-12-02"
+    assert data["daily"][0]["temperature_max"] == 8.0
+    assert data["daily"][0]["temperature_min"] == 2.0
+    assert data["daily"][1]["wind_speed"] == 12.0
+
+
+def test_build_hourly_forecast_returns_next_hours(monkeypatch):
+    node = models.Node(node_id=1, user_id=1, node_name="Pi 5", latitude=53.35, longitude=-6.26)
+    base = datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0)
+    series = [
+        make_sample(base + timedelta(hours=offset), weather_code=3, cloud_cover=95)
+        for offset in range(10)
+    ]
+    monkeypatch.setattr(weather_conditions, "fetch_forecast", lambda lat, lon, days: {"hourly": series, "daily": []})
+
+    result = weather_conditions.build_hourly_forecast(node, 7, 7)
+
+    assert result["node_id"] == 1
+    assert result["hours"] == 7
+    assert result["count"] == 7
+    assert result["items"][0]["time"] == base
+    assert result["items"][0]["condition"] == "cloudy"
+    assert result["items"][0]["weather_code"] == 3
+    assert result["items"][-1]["time"] == base + timedelta(hours=6)
+
+
+def test_build_hourly_forecast_uses_cloud_when_code_missing(monkeypatch):
+    node = models.Node(node_id=1, user_id=1, node_name="Pi 5", latitude=53.35, longitude=-6.26)
+    base = datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0)
+    series = [make_sample(base, weather_code=None, cloud_cover=5)]
+    monkeypatch.setattr(weather_conditions, "fetch_forecast", lambda lat, lon, days: {"hourly": series, "daily": []})
+
+    result = weather_conditions.build_hourly_forecast(node, 7, 7)
+
+    assert result["items"][0]["condition"] == "sunny"
+    assert result["items"][0]["weather_code"] is None
+
+
+def test_build_daily_forecast_returns_next_days(monkeypatch):
+    node = models.Node(node_id=1, user_id=1, node_name="Pi 5", latitude=53.35, longitude=-6.26)
+    today = datetime.now(timezone.utc).date()
+    daily = [
+        {
+            "date": today + timedelta(days=offset),
+            "weather_code": 61 if offset == 0 else 0,
+            "temperature_max": 8.0,
+            "temperature_min": 2.0,
+            "precipitation": 4.0,
+            "wind_speed": 20.0,
+        }
+        for offset in range(-1, 9)
+    ]
+    monkeypatch.setattr(weather_conditions, "fetch_forecast", lambda lat, lon, days: {"hourly": [], "daily": daily})
+
+    result = weather_conditions.build_daily_forecast(node, 7, 7)
+
+    assert result["days"] == 7
+    assert result["count"] == 7
+    # the past day is dropped and today is first
+    assert result["items"][0]["date"] == today
+    assert result["items"][0]["condition"] == "rainy"
+    assert result["items"][0]["temperature_max"] == 8.0
+    assert result["items"][1]["condition"] == "sunny"
+
+
+def test_forecast_without_coordinates_returns_empty(monkeypatch):
+    def fail(lat, lon, days):
+        raise AssertionError("the API must not be called when the node has no coordinates")
+
+    monkeypatch.setattr(weather_conditions, "fetch_forecast", fail)
+    node = models.Node(node_id=1, user_id=1, node_name="Pi 5")
+
+    hourly = weather_conditions.build_hourly_forecast(node, 7, 7)
+    daily = weather_conditions.build_daily_forecast(node, 7, 7)
+
+    assert hourly["count"] == 0 and hourly["items"] == []
+    assert daily["count"] == 0 and daily["items"] == []
+
+
+def test_hourly_forecast_endpoint(client, monkeypatch):
+    base = datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0, microsecond=0)
+    series = [make_sample(base + timedelta(hours=offset), weather_code=3, cloud_cover=95) for offset in range(10)]
+    monkeypatch.setattr(weather_conditions, "fetch_forecast", lambda lat, lon, days: {"hourly": series, "daily": []})
+
+    token = register_and_login(client)
+    node_id = client.post(
+        "/api/node",
+        json={"node_name": "Pi 5", "latitude": 53.35, "longitude": -6.26},
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()["node_id"]
+
+    response = client.get(f"/api/node/{node_id}/forecast/hourly")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["node_id"] == node_id
+    assert body["hours"] == 7
+    assert body["count"] == 7
+    assert body["items"][0]["condition"] == "cloudy"
+    assert float(body["items"][0]["temperature"]) == 21.6
+    assert body["items"][0]["is_day"] is False
+
+
+def test_daily_forecast_endpoint(client, monkeypatch):
+    today = datetime.now(timezone.utc).date()
+    daily = [
+        {
+            "date": today + timedelta(days=offset),
+            "weather_code": 0,
+            "temperature_max": 8.0,
+            "temperature_min": 2.0,
+            "precipitation": 0.0,
+            "wind_speed": 12.0,
+        }
+        for offset in range(7)
+    ]
+    monkeypatch.setattr(weather_conditions, "fetch_forecast", lambda lat, lon, days: {"hourly": [], "daily": daily})
+
+    token = register_and_login(client)
+    node_id = client.post(
+        "/api/node",
+        json={"node_name": "Pi 5", "latitude": 53.35, "longitude": -6.26},
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()["node_id"]
+
+    response = client.get(f"/api/node/{node_id}/forecast/daily")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["days"] == 7
+    assert body["count"] == 7
+    assert body["items"][0]["date"] == today.isoformat()
+    assert body["items"][0]["condition"] == "sunny"
+    assert float(body["items"][0]["temperature_max"]) == 8.0
+
+
+def test_forecast_endpoint_node_not_found(client):
+    assert client.get("/api/node/999/forecast/hourly").status_code == 404
+    assert client.get("/api/node/999/forecast/daily").status_code == 404
