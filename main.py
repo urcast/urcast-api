@@ -1,8 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,7 +15,8 @@ import models
 from database import Base, engine, get_db
 from auth import create_access_token, get_current_user, hash_password, require_self, verify_password
 from mqtt_listener import start_mqtt_listener, stop_mqtt_listener
-from schemas import AlertCreate, AlertResponse, AlertUpdate, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlySummaryResponse,NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
+from schemas import AlertCreate, AlertResponse, AlertUpdate, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlySummaryResponse,NodeConditionsResponse, NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
+from weather_conditions import WEATHER_HISTORY_HOURS, WEATHER_HISTORY_LIMIT, build_conditions
 
 Base.metadata.create_all(bind=engine)
 
@@ -368,6 +369,27 @@ def delete_reading(reading_id: int, db: Annotated[Session, Depends(get_db)]):
         raise HTTPException(status_code=404, detail="Weather reading not found")
     db.delete(reading)
     db.commit()
+
+@app.get("/api/node/{node_id}/conditions", response_model=NodeConditionsResponse)
+def get_node_conditions(
+    node_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    hours: Annotated[int | None, Query(ge=1, le=168)] = None,
+    limit: Annotated[int | None, Query(ge=1, le=2000)] = None,
+):
+    node = db.scalars(select(models.Node).where(models.Node.node_id == node_id)).first()
+    if not node:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
+    history_hours = hours or WEATHER_HISTORY_HOURS
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=history_hours)
+    readings = db.scalars(
+        select(models.WeatherReading)
+        .where(models.WeatherReading.node_id == node_id, models.WeatherReading.recorded_at >= cutoff)
+        .order_by(models.WeatherReading.recorded_at.desc(), models.WeatherReading.reading_id.desc())
+        .limit(limit or WEATHER_HISTORY_LIMIT)
+    ).all()
+    return build_conditions(node, list(readings), history_hours)
+
 
 @app.get("/api/nodes/{node_id}/summaries/hourly", response_model=list[HourlySummaryResponse])
 def get_hourly_summaries(node_id: int, db: Annotated[Session, Depends(get_db)]):

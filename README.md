@@ -312,6 +312,7 @@ Weather data is public, so anyone can view nodes, readings and diagnostics witho
 | `POST /api/user` (register), `POST /api/auth/login` | public, no token |
 | `GET /api/nodes`, `GET /api/node/{node_id}` | public, no token |
 | `GET /api/readings`, `GET /api/reading/{reading_id}` | public, no token |
+| `GET /api/node/{node_id}/conditions` | public, no token |
 | `GET /api/diagnostics`, `GET /api/diagnostics/{diagnostic_id}` | public, no token |
 | `GET /api/users`, `GET /api/user/{user_id}` | public, no token |
 | `GET /api/favourites`, `GET /api/alerts` | any logged in user |
@@ -488,6 +489,103 @@ curl http://<api-host>:8000/api/node/1
 # check the readings arrived
 curl http://<api-host>:8000/api/readings
 ```
+
+---
+
+## Resolved Weather Conditions
+
+A raw reading only gives numbers. `GET /api/node/{node_id}/conditions` is the
+client's main call: it returns the node's recent readings, each one turned into a
+simple weather word the app can show (`sunny`, `cloudy`, `rainy`, `foggy`, `snowy`,
+`stormy`) and cross-checked against the weather API.
+
+The node is the primary source. A condition is derived from the node alone
+(`node_condition`) and the API is asked what it thinks is happening
+(`api_condition`): the two are compared and `matches` is set when they disagree, so
+the client can warn the user that the sensor and the forecast do not line up for that
+spot. The API is also used to fill in what a node cannot measure (precipitation,
+cloud cover, day/night). Each reading is matched to the API sample for the same hour,
+so it is compared against the weather that was actually happening at its timestamp.
+If the API is unreachable the node-only result is still returned, so the endpoint
+never fails because of a third party.
+
+Optional query parameters: `hours` (default `WEATHER_HISTORY_HOURS`, max 168) sets the
+window, and `limit` (default `WEATHER_HISTORY_LIMIT`, max 2000) caps how many readings
+come back. Readings are newest first.
+
+```bash
+curl "http://localhost:8000/api/node/1/conditions?hours=24"
+```
+
+```json
+{
+  "node_id": 1,
+  "history_hours": 24,
+  "count": 1,
+  "readings": [
+    {
+      "reading_id": 25,
+      "recorded_at": "2026-12-02T03:00:00",
+      "condition": "cloudy",
+      "condition_source": "node",
+      "node_condition": "cloudy",
+      "api_condition": "cloudy",
+      "matches": true,
+      "node": { "temperature": "3.53", "humidity": "91.92", "pressure": "1017.34", "light_level": "0.00" },
+      "api": {
+        "temperature": 14.0, "humidity": 90.0, "pressure": 1003.7,
+        "cloud_cover": 100.0, "precipitation": 0.0, "weather_code": 3,
+        "is_day": false, "wind_speed": 15.5
+      },
+      "differences": ["temperature"],
+      "api_filled": [],
+      "notes": ["node and API disagree on temperature"]
+    }
+  ]
+}
+```
+
+The condition words are: `sunny` (`clear` / `mainly clear`), `cloudy`
+(`partly cloudy` / `overcast`), `rainy` (`drizzle` / `rain`), `snowy`, `foggy`,
+`stormy` (thunderstorm). The internal categories are collapsed into these words so
+the client has one small set to render.
+
+How each reading is resolved:
+
+* `node` is the raw node reading and `api` is the API sample matched to
+  `recorded_at` (`api` is `null` when the node has no coordinates, or there is no
+  sample within 90 minutes).
+* `node_condition` is the condition from the node alone. It is `foggy` when the dew
+  point is within 1 °C of the air temperature (or humidity is near saturated). In
+  daylight the light level gives `sunny` (>= 20000 lx) or `cloudy`; at night, when
+  light carries no cloud information, humidity decides (`cloudy` when >= 85 %, else
+  `sunny`, backed by low pressure). It is only `null` when the node reports no usable
+  data. A node has no rain sensor, so it never reports `rainy`.
+* `api_condition` is the condition from the API sample (its WMO `weather_code`, or
+  `cloud_cover` if no code), collapsed to the same words.
+* `condition` is the best guess: `rainy`/`snowy`/`stormy` from the API (the node
+  cannot sense precipitation), otherwise the node condition, otherwise the API
+  condition. `condition_source` says which of the two it came from.
+* `matches` is the heads-up flag: `false` if any value or the condition disagrees,
+  `true` if everything comparable agrees, `null` if nothing is comparable.
+  `clear` and `mainly_clear` count as the same; precipitation is not compared because
+  a node cannot sense it.
+* `differences` lists the measurements that disagree beyond tolerance (3 °C, 15 %
+  humidity, 5 hPa pressure); `api_filled` lists the node values the API supplied
+  because the node did not report them.
+
+A node without coordinates still works; it just skips the API and returns the
+node-only result. `/api/readings` still returns the raw readings unchanged.
+
+Configuration (all optional, defaults shown):
+
+| Variable | Description |
+|---|---|
+| `WEATHER_API_URL` | Open-Meteo endpoint. Override to point at a mock in tests. |
+| `WEATHER_API_TIMEOUT` | Request timeout in seconds. |
+| `WEATHER_API_CACHE_TTL` | How long an API response is cached per coordinate, in seconds. |
+| `WEATHER_HISTORY_HOURS` | Default history window for the conditions endpoint. |
+| `WEATHER_HISTORY_LIMIT` | Default maximum number of readings returned. |
 
 ---
 
