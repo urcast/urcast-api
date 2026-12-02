@@ -286,6 +286,25 @@ curl http://localhost:8000/api/auth/me \
 
 Tip: you can also try this in the Swagger UI. Log in, copy the `access_token`, click the **Authorize** button at the top and paste the token there.
 
+### 4. Change your password
+
+A logged in user can change their own password by sending the current and the new
+password with their token. This is the in-app password change: it proves identity
+with the existing password, so it needs no email or SMS. There is no separate
+"forgot password" flow yet.
+
+```bash
+curl -X POST http://localhost:8000/api/auth/password \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"current_password": "S3curePass!", "new_password": "N3wPassphrase!"}'
+```
+
+* `204 No Content` on success.
+* `400` if the current password is wrong, or the new password is the same as the current one.
+* `422` if the new password is shorter than 8 characters.
+* The new password is hashed with Argon2id before it is stored; the old one stops working immediately.
+
 ### How it works
 
 * **Registration (`POST /api/user`)** checks that the username and email are not already taken, hashes the password with Argon2id (via pwdlib) and stores the user with the default `user` role.
@@ -310,6 +329,7 @@ Weather data is public, so anyone can view nodes, readings and diagnostics witho
 | Endpoints | Requirements |
 |---|---|
 | `POST /api/user` (register), `POST /api/auth/login` | public, no token |
+| `POST /api/auth/password` | token, changes the logged in user's own password |
 | `GET /api/nodes`, `GET /api/node/{node_id}` | public, no token |
 | `GET /api/readings`, `GET /api/reading/{reading_id}` | public, no token |
 | `GET /api/node/{node_id}/conditions` | public, no token |

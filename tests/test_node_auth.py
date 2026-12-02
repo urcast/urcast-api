@@ -144,3 +144,68 @@ def test_heartbeat_updates_last_seen(client):
     body = response.json()
     assert body["status"] == "active"
     assert body["last_seen"] is not None
+
+
+# ---------- change password ----------
+
+def test_change_password(client):
+    token = register_and_login(client)
+    response = client.post(
+        "/api/auth/password",
+        json={"current_password": "S3curePass!", "new_password": "N3wPassphrase!"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 204
+
+    # the old password no longer works
+    old_login = client.post(
+        "/api/auth/login",
+        json={"email": "pijus@example.com", "password": "S3curePass!"},
+    )
+    assert old_login.status_code == 401
+
+    # the new password does
+    new_login = client.post(
+        "/api/auth/login",
+        json={"email": "pijus@example.com", "password": "N3wPassphrase!"},
+    )
+    assert new_login.status_code == 200
+    assert "access_token" in new_login.json()
+
+
+def test_change_password_wrong_current(client):
+    token = register_and_login(client)
+    response = client.post(
+        "/api/auth/password",
+        json={"current_password": "WrongPass123!", "new_password": "N3wPassphrase!"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 400
+
+
+def test_change_password_same_as_current(client):
+    token = register_and_login(client)
+    response = client.post(
+        "/api/auth/password",
+        json={"current_password": "S3curePass!", "new_password": "S3curePass!"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 400
+
+
+def test_change_password_requires_token(client):
+    response = client.post(
+        "/api/auth/password",
+        json={"current_password": "S3curePass!", "new_password": "N3wPassphrase!"},
+    )
+    assert response.status_code == 401
+
+
+def test_change_password_rejects_short_new(client):
+    token = register_and_login(client)
+    response = client.post(
+        "/api/auth/password",
+        json={"current_password": "S3curePass!", "new_password": "short"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 422
