@@ -10,6 +10,8 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from firebase_service import send_push_notification
+from schemas import FcmTokenRequest
 
 import models
 from database import Base, engine, get_db
@@ -151,6 +153,15 @@ def update_user(user_id: int,user: UserUpdate,current_user: Annotated[models.Use
     db.refresh(existing_user)
     return existing_user
 
+@app.post("/api/user/fcm-token", status_code=status.HTTP_204_NO_CONTENT)
+def update_fcm_token(
+    payload: FcmTokenRequest,
+    current_user: Annotated[models.User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)]
+):
+    current_user.fcm_token = payload.fcm_token
+    db.commit()
+
 @app.delete("/api/user/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_user(user_id: int, current_user: Annotated[models.User, Depends(require_self)], db: Annotated[Session, Depends(get_db)]):
     result = db.execute(select(models.User).where(models.User.user_id == user_id))
@@ -288,6 +299,26 @@ def ingest_node_diagnostic(node_id: int, diagnostic: NodeDiagnosticCreate, curre
     db.add(new_diagnostic)
     db.commit()
     db.refresh(new_diagnostic)
+    failed_sensors = []
+    if not diagnostic.dht22_status:
+        failed_sensors.append("DHT22 Temp/Humidity")
+    if not diagnostic.pressure_sensor_status:
+        failed_sensors.append("Pressure Sensor")
+    if not diagnostic.light_sensor_status:
+        failed_sensors.append("Light Sensor")
+    if not diagnostic.gps_status:
+        failed_sensors.append("GPS Module")
+
+    if failed_sensors and current_user.fcm_token:
+        sensor_list = ", ".join(failed_sensors)
+        send_push_notification(
+            fcm_token=current_user.fcm_token,
+            title="Hardware Sensor Issue",
+            body=f"Sensor(s) failed on station '{node.node_name}': {sensor_list}",
+            key="sensor_problems",  # <--- Matches Android NotificationSettings!
+            notification_id=2005
+        )
+
     return new_diagnostic
 
 @app.post("/api/node/{node_id}/reading", response_model=ReadingResponse, status_code=status.HTTP_201_CREATED)
@@ -310,6 +341,33 @@ def ingest_node_reading(node_id: int, reading: NodeReadingCreate, current_user: 
     db.add(new_reading)
     db.commit()
     db.refresh(new_reading)
+    if current_user.fcm_token:
+        # 1. Check Temperature Alert (e.g. > 35°C or freezing < 0°C)
+        if reading.temperature is not None and reading.temperature > 35.0:
+            send_push_notification(
+                fcm_token=current_user.fcm_token,
+                title="High Temperature Alert",
+                body=f"Station '{node.node_name}' recorded high temp: {reading.temperature}°C",
+                key="temperature_alerts",
+                notification_id=2001
+            )
+        elif reading.temperature is not None and reading.temperature < 0.0:
+            send_push_notification(
+                fcm_token=current_user.fcm_token,
+                title="Freezing Temperature Alert",
+                body=f"Station '{node.node_name}' recorded freezing temp: {reading.temperature}°C",
+                key="temperature_alerts",
+                notification_id=2001
+            )
+
+        if reading.humidity is not None and reading.humidity > 90.0:
+            send_push_notification(
+                fcm_token=current_user.fcm_token,
+                title="Rain Expected",
+                body=f"High humidity ({reading.humidity}%) detected at '{node.node_name}'. Rain likely soon!",
+                key="rain_alerts",
+                notification_id=2002
+            )
     return new_reading
 
 @app.post("/api/node/{node_id}/heartbeat", response_model=NodeResponse)
@@ -320,10 +378,21 @@ def node_heartbeat(node_id: int, current_user: Annotated[models.User, Depends(ge
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if node.user_id != current_user.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to manage this node")
+    
+    was_offline = (node.status == "offline")
     node.last_seen = datetime.now(timezone.utc)
     node.status = "active"
     db.commit()
     db.refresh(node)
+
+    if was_offline and current_user.fcm_token:
+        send_push_notification(
+            fcm_token=current_user.fcm_token,
+            title="Station Back Online",
+            body=f"Your weather station '{node.node_name}' has reconnected.",
+            key="node_offline",
+            notification_id=2004
+        )
     return node
 
 @app.get("/api/readings", response_model=list[ReadingResponse])

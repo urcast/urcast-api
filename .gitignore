@@ -45,3 +45,5 @@ Thumbs.db
 # Kilo
 .kilo/
 
+# Firebase Credentials
+serviceAccountKey.json

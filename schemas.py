@@ -276,3 +276,9 @@ class AlertResponse(AlertBase):
     alert_id: int
     user_id: int
     created_at: datetime
+
+
+# ---------- Alert Notification ----------
+
+class FcmTokenRequest(BaseModel):
+    fcm_token: str
