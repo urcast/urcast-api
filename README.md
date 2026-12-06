@@ -15,7 +15,7 @@ The urcast API acts as the central communication bridge between the outdoor Rasp
 ### For Raspberry Pi Nodes (Contributors)
 
 * **Automated Telemetry Ingestion:** Secure endpoints to receive real-time JSON payloads containing temperature, humidity, atmospheric pressure, light levels, GPS coordinates, and timestamps.
-* **Node Health and Diagnostics:** Endpoints for reporting node uptime, Wi-Fi status, and individual sensor operational flags (DHT22, BMP280, BH1750, GPS).
+* **Node Health and Diagnostics:** Endpoints for reporting node uptime, Wi-Fi status, and individual sensor operational flags (DHT22, BMP280, TSL2591, GPS).
 * **Node Management:** Registration, configuration, and ownership verification of hardware nodes.
 
 ### For the Android Client (Viewers and Contributors)
@@ -54,7 +54,7 @@ The urcast API acts as the central communication bridge between the outdoor Rasp
 
 The backend interfaces with a relational MySQL database consisting of six primary tables:
 
-* **`User`**: Stores account details, hashed passwords, and roles (Viewer or Contributor).
+* **`User`**: Stores account details, hashed passwords, roles (Viewer or Contributor) and the device's FCM push token.
 * **`Node`**: Tracks registered Raspberry Pi weather stations, ownership, location coordinates, and status.
 * **`Weather_Reading`**: Time-series environmental data linked to a specific node.
 * **`Node_Diagnostic`**: Hardware health metrics including uptime, Wi-Fi connectivity, and individual sensor statuses.
