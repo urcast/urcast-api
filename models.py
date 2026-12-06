@@ -18,6 +18,7 @@ class User(Base):
         String(255), nullable=False)
     role: Mapped[str] = mapped_column(
         String(50), nullable=False, server_default="user")
+    fcm_token: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 

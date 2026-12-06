@@ -17,6 +17,7 @@ import models
 from database import Base, engine, get_db
 from auth import create_access_token, get_current_user, hash_password, require_self, verify_password
 from mqtt_listener import start_mqtt_listener, stop_mqtt_listener
+from node_watchdog import start_node_watchdog, stop_node_watchdog
 from schemas import AlertCreate, AlertResponse, AlertUpdate, DailyForecastResponse, DiagnosticCreate, DiagnosticResponse, DiagnosticUpdate, DailySummaryResponse ,FavouriteCreate, FavouriteResponse, HourlyForecastResponse, HourlySummaryResponse,NodeConditionsResponse, NodeCreate, NodeDiagnosticCreate, NodeReadingCreate, NodeResponse, NodeUpdate, PasswordChange, ReadingCreate, ReadingResponse, ReadingUpdate, TokenResponse, UserCreate, UserLogin, UserResponse, UserUpdate
 from weather_conditions import WEATHER_FORECAST_DAYS, WEATHER_FORECAST_HOURS, WEATHER_HISTORY_HOURS, WEATHER_HISTORY_LIMIT, build_conditions, build_daily_forecast, build_hourly_forecast
 
@@ -26,7 +27,10 @@ Base.metadata.create_all(bind=engine)
 async def lifespan(app: FastAPI):
     # the mqtt listener runs in its own thread so the api can keep serving requests
     start_mqtt_listener()
+    # flips nodes to "offline" once they stop reporting
+    start_node_watchdog()
     yield
+    stop_node_watchdog()
     stop_mqtt_listener()
 
 
