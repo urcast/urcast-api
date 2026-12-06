@@ -19,6 +19,7 @@ dependencies = [
     "paho-mqtt>=2.2.0",
     "pwdlib[argon2]>=0.4.2",
     "httpx>=0.28.1",
+    "firebase-admin>=6.6.0",
 ]
 
 [project.scripts]
