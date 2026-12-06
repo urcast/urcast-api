@@ -16,12 +16,19 @@ if not firebase_admin._apps:
 
 
 def send_push_notification(fcm_token: str, title: str, body: str, key: str = "weather_warnings", notification_id: int = 1001) -> bool:
-    """Sends a FCM data notification to a specific user token."""
+    """Sends a FCM notification to a specific user token.
+
+    Includes both a `notification` block (so the OS shows it in the tray even
+    when the app is backgrounded or killed) and a `data` block (so the running
+    app can route it via `key`/`notificationId`). Sent high-priority so it is
+    delivered promptly on a sleeping device.
+    """
     if not fcm_token or not firebase_admin._apps:
         return False
 
     try:
         message = messaging.Message(
+            notification=messaging.Notification(title=title, body=body),
             data={
                 "title": title,
                 "body": body,
@@ -29,6 +36,8 @@ def send_push_notification(fcm_token: str, title: str, body: str, key: str = "we
                 "notificationId": str(notification_id),
             },
             token=fcm_token,
+            android=messaging.AndroidConfig(priority="high"),
+            apns=messaging.APNSConfig(headers={"apns-priority": "10"}),
         )
         response = messaging.send(message)
         print(f"FCM Notification sent successfully: {response}")

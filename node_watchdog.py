@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 import models
 from database import SessionLocal
+from notifications import notify_node_offline
 
 # how long a node may stay quiet before it is considered offline (default 5 min)
 NODE_OFFLINE_TIMEOUT_SECONDS = int(os.getenv("NODE_OFFLINE_TIMEOUT_SECONDS", "300"))
@@ -47,6 +48,9 @@ def mark_stale_nodes_offline(
         node.status = "offline"
     if stale_nodes:
         db.commit()
+    # notify only on the actual transition (query already excludes "offline")
+    for node in stale_nodes:
+        notify_node_offline(db, node)
     return len(stale_nodes)
 
 
