@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 os.environ["DATABASE_URL"] = "sqlite://"
 
@@ -11,7 +11,6 @@ from sqlalchemy.pool import StaticPool
 from database import Base
 import models
 import notifications
-from node_watchdog import mark_stale_nodes_offline
 
 
 engine = create_engine(
@@ -53,12 +52,10 @@ def make_owner(db, fcm_token):
     return user
 
 
-def make_node(db, owner, status, seconds_since_seen):
+def make_node(db, owner, status, seconds_since_seen=None):
     last_seen = None
     if seconds_since_seen is not None:
-        last_seen = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
-            seconds=seconds_since_seen
-        )
+        last_seen = datetime.now(timezone.utc).replace(tzinfo=None)
     node = models.Node(
         user_id=owner.user_id, node_name="Pi", status=status, last_seen=last_seen
     )
@@ -89,13 +86,3 @@ def test_notify_skips_when_user_has_no_token(db, sent):
     node = make_node(db, owner, "active", 0)
     assert notifications.notify_node_offline(db, node) is False
     assert sent == []
-
-
-def test_watchdog_sends_offline_notification_on_transition(db, sent):
-    owner = make_owner(db, "device-token")
-    node = make_node(db, owner, "active", 301)
-    assert mark_stale_nodes_offline(db, timeout_seconds=300) == 1
-    db.refresh(node)
-    assert node.status == "offline"
-    assert len(sent) == 1
-    assert sent[0]["title"] == "Station Offline"

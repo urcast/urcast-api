@@ -11,7 +11,6 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from firebase_service import send_push_notification
-from notifications import notify_node_online
 from schemas import FcmTokenRequest
 
 import models
@@ -290,9 +289,7 @@ def ingest_node_diagnostic(node_id: int, diagnostic: NodeDiagnosticCreate, curre
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if node.user_id != current_user.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to report diagnostics for this node")
-    was_offline = node.status == "offline"
     node.last_seen = datetime.now(timezone.utc)
-    node.status = "active"
     new_diagnostic = models.NodeDiagnostic(
         node_id=node_id,
         uptime=diagnostic.uptime,
@@ -305,8 +302,6 @@ def ingest_node_diagnostic(node_id: int, diagnostic: NodeDiagnosticCreate, curre
     db.add(new_diagnostic)
     db.commit()
     db.refresh(new_diagnostic)
-    if was_offline:
-        notify_node_online(db, node)
     failed_sensors = []
     if not diagnostic.dht22_status:
         failed_sensors.append("DHT22 Temp/Humidity")
@@ -337,9 +332,7 @@ def ingest_node_reading(node_id: int, reading: NodeReadingCreate, current_user: 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     if node.user_id != current_user.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to report readings for this node")
-    was_offline = node.status == "offline"
     node.last_seen = datetime.now(timezone.utc)
-    node.status = "active"
     new_reading = models.WeatherReading(
         node_id=node_id,
         temperature=reading.temperature,
@@ -350,8 +343,6 @@ def ingest_node_reading(node_id: int, reading: NodeReadingCreate, current_user: 
     db.add(new_reading)
     db.commit()
     db.refresh(new_reading)
-    if was_offline:
-        notify_node_online(db, node)
     if current_user.fcm_token:
         # 1. Check Temperature Alert (e.g. > 35°C or freezing < 0°C)
         if reading.temperature is not None and reading.temperature > 35.0:
@@ -390,14 +381,9 @@ def node_heartbeat(node_id: int, current_user: Annotated[models.User, Depends(ge
     if node.user_id != current_user.user_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to manage this node")
     
-    was_offline = (node.status == "offline")
     node.last_seen = datetime.now(timezone.utc)
-    node.status = "active"
     db.commit()
     db.refresh(node)
-
-    if was_offline:
-        notify_node_online(db, node)
     return node
 
 @app.get("/api/readings", response_model=list[ReadingResponse])

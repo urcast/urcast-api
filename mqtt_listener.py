@@ -24,7 +24,6 @@ from sqlalchemy import select
 import models
 from auth import SECRET_KEY
 from database import SessionLocal
-from notifications import notify_node_online
 
 MQTT_BROKER = os.getenv("MQTT_BROKER", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -48,12 +47,9 @@ def token_belongs_to_node_owner(token: str, node: models.Node) -> bool:
     return token_data.get("sub") == str(node.user_id)
 
 
-def mark_node_online(db, node: models.Node) -> bool:
-    """Mark the node active. Returns True if it was offline (a transition)."""
-    was_offline = node.status == "offline"
+def touch_node(db, node: models.Node) -> None:
+    # status is derived from reading freshness by the watchdog, not set here
     node.last_seen = datetime.now(timezone.utc)
-    node.status = "active"
-    return was_offline
 
 
 def store_reading(node_id: int, data: dict) -> None:
@@ -73,12 +69,10 @@ def store_reading(node_id: int, data: dict) -> None:
             pressure=data.get("pressure"),
             light_level=data.get("light_level"),
         )
-        was_offline = mark_node_online(db, node)
+        touch_node(db, node)
         db.add(reading)
         db.commit()
         print(f"stored reading #{reading.reading_id} from node {node_id}")
-        if was_offline:
-            notify_node_online(db, node)
     finally:
         db.close()
 
@@ -102,12 +96,10 @@ def store_diagnostic(node_id: int, data: dict) -> None:
             light_sensor_status=data.get("light_sensor_status"),
             gps_status=data.get("gps_status"),
         )
-        was_offline = mark_node_online(db, node)
+        touch_node(db, node)
         db.add(diagnostic)
         db.commit()
         print(f"stored diagnostic #{diagnostic.diagnostic_id} from node {node_id}")
-        if was_offline:
-            notify_node_online(db, node)
     finally:
         db.close()
 
@@ -122,10 +114,8 @@ def store_heartbeat(node_id: int, data: dict) -> None:
         if not token_belongs_to_node_owner(data.get("token"), node):
             print(f"heartbeat ignored, token is missing or wrong for node {node_id}")
             return
-        was_offline = mark_node_online(db, node)
+        touch_node(db, node)
         db.commit()
-        if was_offline:
-            notify_node_online(db, node)
     finally:
         db.close()
 

@@ -101,7 +101,8 @@ def test_ingest_reading_with_token(client):
     assert response.status_code == 201
     assert response.json()["node_id"] == node_id
     node = client.get(f"/api/node/{node_id}").json()
-    assert node["status"] == "active"
+    # ingest records contact; status is derived from readings by the watchdog
+    assert node["last_seen"] is not None
 
 
 def test_ingest_reading_for_other_users_node(client):
@@ -142,7 +143,6 @@ def test_heartbeat_updates_last_seen(client):
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["status"] == "active"
     assert body["last_seen"] is not None
 
 

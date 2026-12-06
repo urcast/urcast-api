@@ -12,6 +12,7 @@ from database import Base
 import main
 import models
 import notifications
+from node_watchdog import reconcile_node_statuses
 
 
 engine = create_engine(
@@ -45,7 +46,7 @@ def sent_fixture(monkeypatch):
     return calls
 
 
-def setup_owner_and_node(client, fcm_token="device-token") -> tuple[dict, int]:
+def setup_owner_and_node(client) -> tuple[dict, int]:
     client.post(
         "/api/user",
         json={"username": "pijus", "email": "pijus@example.com", "password": "S3curePass!"},
@@ -55,59 +56,33 @@ def setup_owner_and_node(client, fcm_token="device-token") -> tuple[dict, int]:
         json={"email": "pijus@example.com", "password": "S3curePass!"},
     ).json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
-    client.post("/api/user/fcm-token", json={"fcm_token": fcm_token}, headers=headers)
+    client.post("/api/user/fcm-token", json={"fcm_token": "device-token"}, headers=headers)
     node_id = client.post(
         "/api/node", json={"node_name": "Pi 5"}, headers=headers
     ).json()["node_id"]
     return headers, node_id
 
 
-def force_offline(db, node_id):
-    node = db.get(models.Node, node_id)
-    node.status = "offline"
-    db.commit()
-
-
-def test_reading_brings_offline_node_online(ctx, sent):
-    client, db = ctx
-    headers, node_id = setup_owner_and_node(client)
-    force_offline(db, node_id)
-
-    response = client.post(
-        f"/api/node/{node_id}/reading", json={"temperature": 20}, headers=headers
-    )
-    assert response.status_code == 201
-    assert [c["title"] for c in sent] == ["Station Back Online"]
-    assert sent[0]["fcm_token"] == "device-token"
-
-
-def test_diagnostic_brings_offline_node_online(ctx, sent):
-    client, db = ctx
-    headers, node_id = setup_owner_and_node(client)
-    force_offline(db, node_id)
-
-    response = client.post(
-        f"/api/node/{node_id}/diagnostic",
-        json={"dht22_status": True},
-        headers=headers,
-    )
-    assert response.status_code == 201
-    assert "Station Back Online" in [c["title"] for c in sent]
-
-
-def test_heartbeat_brings_offline_node_online(ctx, sent):
-    client, db = ctx
-    headers, node_id = setup_owner_and_node(client)
-    force_offline(db, node_id)
-
-    response = client.post(f"/api/node/{node_id}/heartbeat", headers=headers)
-    assert response.status_code == 200
-    assert "Station Back Online" in [c["title"] for c in sent]
-
-
-def test_first_reading_does_not_notify_online(ctx, sent):
+def test_reading_via_node_endpoint_comes_online(ctx, sent):
     client, db = ctx
     headers, node_id = setup_owner_and_node(client)
 
     client.post(f"/api/node/{node_id}/reading", json={"temperature": 20}, headers=headers)
-    assert sent == []
+    reconcile_node_statuses(db)
+
+    assert db.get(models.Node, node_id).status == "active"
+    assert [c["title"] for c in sent] == ["Station Back Online"]
+
+
+def test_reading_via_public_endpoint_comes_online(ctx, sent):
+    # POST /api/reading does not touch the node row; the watchdog must still
+    # notice the reading and bring the node online.
+    client, db = ctx
+    _, node_id = setup_owner_and_node(client)
+
+    response = client.post("/api/reading", json={"node_id": node_id, "temperature": 20})
+    assert response.status_code == 201
+    reconcile_node_statuses(db)
+
+    assert db.get(models.Node, node_id).status == "active"
+    assert "Station Back Online" in [c["title"] for c in sent]
